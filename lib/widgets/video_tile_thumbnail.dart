@@ -1,12 +1,59 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../services/thumbnail_cache.dart';
 import '../services/settings_service.dart';
 import '../utils/file_utils.dart';
 
-class VideoTileThumbnail extends StatelessWidget {
+class VideoTileThumbnail extends StatefulWidget {
   final String path;
   const VideoTileThumbnail({super.key, required this.path});
+
+  @override
+  State<VideoTileThumbnail> createState() => _VideoTileThumbnailState();
+}
+
+class _VideoTileThumbnailState extends State<VideoTileThumbnail> {
+  Timer? _delay;
+  Future<String?>? _thumbFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleLoad();
+  }
+
+  @override
+  void didUpdateWidget(covariant VideoTileThumbnail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path) {
+      _delay?.cancel();
+      _thumbFuture = null;
+      _scheduleLoad();
+    }
+  }
+
+  /// Si ya está en caché, se pide al toque. Si no, se espera un poquito: en
+  /// un scroll rápido la mayoría de las celdas se arman y se destruyen sin
+  /// llegar a quedar quietas en pantalla, así que esto evita mandar a generar
+  /// miniaturas de video (trabajo pesado) para celdas que ni se llegan a ver.
+  void _scheduleLoad() {
+    final cached = ThumbnailCache.instance.peekThumbnail(widget.path);
+    if (cached != null) {
+      _thumbFuture = Future.value(cached);
+      return;
+    }
+    _delay = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted) return;
+      setState(() => _thumbFuture = ThumbnailCache.instance.thumbnailFor(widget.path));
+    });
+  }
+
+  @override
+  void dispose() {
+    _delay?.cancel();
+    super.dispose();
+  }
 
   String _formatDuration(Duration d) {
     final h = d.inHours;
@@ -26,12 +73,14 @@ class VideoTileThumbnail extends StatelessWidget {
     if (mode == VideoIndicator.size) {
       int bytes = 0;
       try {
-        bytes = File(path).statSync().size;
+        bytes = File(widget.path).statSync().size;
       } catch (_) {}
       return _badge(formatBytes(bytes));
     }
+    final cachedDur = ThumbnailCache.instance.cachedDuration(widget.path);
+    if (cachedDur != null) return _badge(_formatDuration(cachedDur));
     return FutureBuilder<Duration?>(
-      future: ThumbnailCache.instance.durationFor(path),
+      future: ThumbnailCache.instance.durationFor(widget.path),
       builder: (context, durSnap) {
         final d = durSnap.data;
         if (d == null) return const SizedBox.shrink();
@@ -56,26 +105,28 @@ class VideoTileThumbnail extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        FutureBuilder<String?>(
-          future: ThumbnailCache.instance.thumbnailFor(path),
-          builder: (context, snapshot) {
-            final thumbPath = snapshot.data;
-            if (thumbPath == null) {
-              return Container(
-                color: Colors.black26,
-                alignment: Alignment.center,
-                child: snapshot.connectionState == ConnectionState.waiting
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.movie, size: 32),
-              );
-            }
-            return Image.file(File(thumbPath), fit: BoxFit.cover, cacheWidth: 300);
-          },
-        ),
+        _thumbFuture == null
+            ? Container(color: Colors.black26, alignment: Alignment.center)
+            : FutureBuilder<String?>(
+                future: _thumbFuture,
+                builder: (context, snapshot) {
+                  final thumbPath = snapshot.data;
+                  if (thumbPath == null) {
+                    return Container(
+                      color: Colors.black26,
+                      alignment: Alignment.center,
+                      child: snapshot.connectionState == ConnectionState.waiting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.movie, size: 32),
+                    );
+                  }
+                  return Image.file(File(thumbPath), fit: BoxFit.cover, cacheWidth: 300);
+                },
+              ),
         const Positioned(
           bottom: 4,
           right: 4,

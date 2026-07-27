@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import '../services/settings_service.dart';
 import '../services/thumbnail_cache.dart';
 import '../utils/file_utils.dart';
 
@@ -20,23 +21,24 @@ class _MosaicScreenState extends State<MosaicScreen> {
   Duration? _duration;
   bool _loadingDuration = true;
 
-  int _tileCount = 9;
+  int _tileCount = SettingsService.instance.mosaicTileCount;
   double _startPct = 0;
   double _endPct = 100;
 
   // Filas/columnas: por defecto se calculan solas a partir de _tileCount;
   // si el usuario activa el modo manual, se respeta lo que elija.
-  bool _manualGrid = false;
-  int _manualCols = 3;
-  int _manualRows = 3;
+  bool _manualGrid = SettingsService.instance.mosaicManualGrid;
+  int _manualCols = SettingsService.instance.mosaicCols;
+  int _manualRows = SettingsService.instance.mosaicRows;
 
   // Margen interno (gutter) entre celdas.
-  double _gutter = 4;
-  Color _gutterColor = Colors.black;
+  double _gutter = SettingsService.instance.mosaicGutter;
+  late Color _gutterColor = _gutterColors[
+      SettingsService.instance.mosaicGutterColorIndex.clamp(0, _gutterColors.length - 1)];
   static const _gutterColors = [Colors.black, Colors.white, Color(0xFF424242), Colors.deepPurple];
 
-  bool _sceneDetection = false;
-  bool _showTimestamps = false;
+  bool _sceneDetection = SettingsService.instance.mosaicSceneDetection;
+  bool _showTimestamps = SettingsService.instance.mosaicShowTimestamps;
 
   bool _generating = false;
   String _statusText = '';
@@ -329,7 +331,10 @@ class _MosaicScreenState extends State<MosaicScreen> {
                         ? '$_manualCols columnas × $_manualRows filas = $_effectiveCount imágenes'
                         : 'Automático según la cantidad de imágenes'),
                     value: _manualGrid,
-                    onChanged: (v) => setState(() => _manualGrid = v),
+                    onChanged: (v) {
+                      setState(() => _manualGrid = v);
+                      SettingsService.instance.setMosaicPrefs(manualGrid: v);
+                    },
                   ),
                   if (!_manualGrid) ...[
                     Text('Cantidad de imágenes en el mosaico: $_tileCount'),
@@ -339,7 +344,10 @@ class _MosaicScreenState extends State<MosaicScreen> {
                       max: 25,
                       divisions: 21,
                       label: '$_tileCount',
-                      onChanged: (v) => setState(() => _tileCount = v.round()),
+                      onChanged: (v) {
+                        setState(() => _tileCount = v.round());
+                        SettingsService.instance.setMosaicPrefs(tileCount: v.round());
+                      },
                     ),
                   ] else ...[
                     Row(
@@ -355,7 +363,10 @@ class _MosaicScreenState extends State<MosaicScreen> {
                                 max: 8,
                                 divisions: 7,
                                 label: '$_manualCols',
-                                onChanged: (v) => setState(() => _manualCols = v.round()),
+                                onChanged: (v) {
+                                  setState(() => _manualCols = v.round());
+                                  SettingsService.instance.setMosaicPrefs(cols: v.round());
+                                },
                               ),
                             ],
                           ),
@@ -375,7 +386,10 @@ class _MosaicScreenState extends State<MosaicScreen> {
                                 max: 8,
                                 divisions: 7,
                                 label: '$_manualRows',
-                                onChanged: (v) => setState(() => _manualRows = v.round()),
+                                onChanged: (v) {
+                                  setState(() => _manualRows = v.round());
+                                  SettingsService.instance.setMosaicPrefs(rows: v.round());
+                                },
                               ),
                             ],
                           ),
@@ -411,13 +425,19 @@ class _MosaicScreenState extends State<MosaicScreen> {
                       'la escena realmente cambia. Tarda un poco más.',
                     ),
                     value: _sceneDetection,
-                    onChanged: (v) => setState(() => _sceneDetection = v),
+                    onChanged: (v) {
+                      setState(() => _sceneDetection = v);
+                      SettingsService.instance.setMosaicPrefs(sceneDetection: v);
+                    },
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Mostrar marca de tiempo en cada imagen'),
                     value: _showTimestamps,
-                    onChanged: (v) => setState(() => _showTimestamps = v),
+                    onChanged: (v) {
+                      setState(() => _showTimestamps = v);
+                      SettingsService.instance.setMosaicPrefs(showTimestamps: v);
+                    },
                   ),
 
                   const SizedBox(height: 16),
@@ -429,7 +449,10 @@ class _MosaicScreenState extends State<MosaicScreen> {
                     max: 16,
                     divisions: 16,
                     label: _gutter == 0 ? 'Sin margen' : '${_gutter.round()}px',
-                    onChanged: (v) => setState(() => _gutter = v),
+                    onChanged: (v) {
+                      setState(() => _gutter = v);
+                      SettingsService.instance.setMosaicPrefs(gutter: v);
+                    },
                   ),
                   if (_gutter > 0) ...[
                     const SizedBox(height: 8),
@@ -441,7 +464,11 @@ class _MosaicScreenState extends State<MosaicScreen> {
                           Padding(
                             padding: const EdgeInsets.only(right: 10),
                             child: GestureDetector(
-                              onTap: () => setState(() => _gutterColor = c),
+                              onTap: () {
+                                setState(() => _gutterColor = c);
+                                SettingsService.instance
+                                    .setMosaicPrefs(gutterColorIndex: _gutterColors.indexOf(c));
+                              },
                               child: Container(
                                 width: 32,
                                 height: 32,

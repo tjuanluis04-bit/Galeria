@@ -2,15 +2,17 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
+import 'package:screen_brightness/screen_brightness.dart';
 import '../main.dart' show rootStoragePath;
 import '../utils/file_utils.dart';
 import '../services/file_ops.dart';
+import '../services/settings_service.dart';
 import '../widgets/move_picker_sheet.dart';
 import 'mosaic_screen.dart';
 
 /// Visor a pantalla completa para fotos y videos, con deslizamiento para
 /// pasar al siguiente/anterior sin volver a la grilla, y acciones rápidas
-/// (mover, eliminar, mosaico) directamente desde aquí.
+/// (seleccionar varios para mover, eliminar, mosaico) directamente desde aquí.
 class MediaViewerScreen extends StatefulWidget {
   final List<File> files;
   final int initialIndex;
@@ -26,6 +28,11 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   late int _index;
   bool _changed = false;
 
+  /// Rutas marcadas con la casilla circular mientras se desliza, para poder
+  /// moverlas todas juntas sin salir del visor. El mover individual (sin
+  /// seleccionar nada) se sigue pudiendo usar como siempre.
+  final Set<String> _selected = {};
+
   @override
   void initState() {
     super.initState();
@@ -37,33 +44,81 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   @override
   void dispose() {
     _pageController.dispose();
+    // Por si algún video de acá adentro cambió el brillo de la app, se
+    // restaura el brillo normal del sistema al salir del visor.
+    try {
+      ScreenBrightness().resetScreenBrightness();
+    } catch (_) {}
     super.dispose();
   }
 
-  Future<void> _moveCurrent() async {
+  void _toggleSelectCurrent() {
     if (_files.isEmpty) return;
-    final current = _files[_index];
+    final path = _files[_index].path;
+    setState(() {
+      if (_selected.contains(path)) {
+        _selected.remove(path);
+      } else {
+        _selected.add(path);
+      }
+    });
+  }
+
+  Future<void> _moveSelectedOrCurrent() async {
+    if (_files.isEmpty) return;
+    final targets = _selected.isNotEmpty
+        ? _files.where((f) => _selected.contains(f.path)).toList()
+        : [_files[_index]];
+
     final dest = await showMovePickerSheet(context, startPath: rootStoragePath);
     if (dest == null) return;
-    final newPath = '$dest/${folderName(current.path)}';
-    final result = await FileOps.moveFile(current.path, newPath);
-    if (!mounted) return;
-    if (result.success) {
-      _changed = true;
-      final removedLast = _index == _files.length - 1;
-      setState(() {
-        _files.removeAt(_index);
-        if (removedLast) _index = _files.length - 1;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Movido a ${folderName(dest)}')),
-      );
-      if (_files.isEmpty) Navigator.pop(context, true);
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('No se pudo mover: ${result.error ?? "error desconocido"}')),
-      );
+
+    final succeeded = <String>{};
+    var errors = 0;
+    var shizukuUsed = false;
+    for (final file in targets) {
+      final newPath = '$dest/${folderName(file.path)}';
+      final result = await FileOps.moveFile(file.path, newPath);
+      if (result.success) {
+        succeeded.add(file.path);
+        if (result.usedShizuku) shizukuUsed = true;
+      } else {
+        errors++;
+      }
     }
+    if (!mounted) return;
+
+    final currentPath = _files[_index].path;
+    setState(() {
+      if (succeeded.isNotEmpty) _changed = true;
+      _files.removeWhere((f) => succeeded.contains(f.path));
+      _selected.removeWhere((p) => succeeded.contains(p));
+      if (_files.isNotEmpty) {
+        final stillIdx = _files.indexWhere((f) => f.path == currentPath);
+        _index = stillIdx != -1 ? stillIdx : _index.clamp(0, _files.length - 1);
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_pageController.hasClients && _files.isNotEmpty) {
+        _pageController.jumpToPage(_index);
+      }
+    });
+
+    if (succeeded.length > 1) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('${succeeded.length} elementos movidos a ${folderName(dest)}')));
+    } else if (succeeded.length == 1) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Movido a ${folderName(dest)}')));
+    }
+    if (errors > 0) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('$errors elemento(s) no se pudieron mover')));
+    }
+    if (shizukuUsed) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Algunos elementos se movieron con Shizuku')));
+    }
+    if (_files.isEmpty) Navigator.pop(context, true);
   }
 
   Future<void> _deleteCurrent() async {
@@ -88,6 +143,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
       final removedLast = _index == _files.length - 1;
       setState(() {
         _files.removeAt(_index);
+        _selected.remove(current.path);
         if (removedLast) _index = _files.length - 1;
       });
       if (_files.isEmpty) Navigator.pop(context, true);
@@ -107,6 +163,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
       );
     }
     final current = _files[_index.clamp(0, _files.length - 1)];
+    final currentSelected = _selected.contains(current.path);
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
@@ -130,8 +187,10 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
               ),
             IconButton(
               icon: const Icon(Icons.drive_file_move_outline),
-              tooltip: 'Mover a otra carpeta',
-              onPressed: _moveCurrent,
+              tooltip: _selected.isEmpty
+                  ? 'Mover a otra carpeta'
+                  : 'Mover ${_selected.length} elemento(s) seleccionados',
+              onPressed: _moveSelectedOrCurrent,
             ),
             IconButton(
               icon: const Icon(Icons.delete_outline),
@@ -140,19 +199,64 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
             ),
           ],
         ),
-        body: PageView.builder(
-          controller: _pageController,
-          itemCount: _files.length,
-          onPageChanged: (i) => setState(() => _index = i),
-          itemBuilder: (ctx, i) {
-            final file = _files[i];
-            if (isVideoFile(file.path)) {
-              return _InlineVideoPage(file: file, active: i == _index);
-            }
-            return InteractiveViewer(
-              child: Center(child: Image.file(file)),
-            );
-          },
+        body: Stack(
+          children: [
+            PageView.builder(
+              controller: _pageController,
+              itemCount: _files.length,
+              onPageChanged: (i) => setState(() => _index = i),
+              itemBuilder: (ctx, i) {
+                final file = _files[i];
+                if (isVideoFile(file.path)) {
+                  return _InlineVideoPage(file: file, active: i == _index);
+                }
+                return InteractiveViewer(
+                  child: Center(child: Image.file(file)),
+                );
+              },
+            ),
+            // Casilla circular de selección para mover varias fotos/videos
+            // juntas: se va tocando mientras se desliza, sin salir del visor.
+            Positioned(
+              top: 8,
+              left: 8,
+              child: Row(
+                children: [
+                  GestureDetector(
+                    onTap: _toggleSelectCurrent,
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: Colors.black45,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: currentSelected ? Colors.deepPurpleAccent : Colors.white70,
+                          width: 2,
+                        ),
+                      ),
+                      child: currentSelected
+                          ? const Icon(Icons.check, color: Colors.deepPurpleAccent, size: 18)
+                          : null,
+                    ),
+                  ),
+                  if (_selected.isNotEmpty)
+                    Container(
+                      margin: const EdgeInsets.only(left: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.deepPurpleAccent,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        '${_selected.length}',
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -171,16 +275,24 @@ class _InlineVideoPage extends StatefulWidget {
 class _InlineVideoPageState extends State<_InlineVideoPage> {
   VideoPlayerController? _controller;
   bool _ready = false;
-  double _speed = 1.0;
-  BoxFit _fit = BoxFit.contain;
-  bool _looping = false;
-  bool _autoNext = false;
+
+  late double _speed;
+  late BoxFit _fit;
+  late bool _looping;
+  late bool _muted;
+  late double _volume;
+  double _brightness = -1;
+
+  bool _showVolumePanel = false;
+  bool _showBrightnessPanel = false;
+
   double? _seekBubbleSeconds; // si no es null, muestra el "+10s"/"-10s" a un lado
   bool _seekBubbleLeft = false;
   Timer? _seekBubbleTimer;
 
   static const List<double> _speeds = [
-    0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0
+    0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0,
+    3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0,
   ];
 
   static const List<BoxFit> _fits = [BoxFit.contain, BoxFit.cover, BoxFit.fill];
@@ -188,6 +300,13 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
   @override
   void initState() {
     super.initState();
+    final s = SettingsService.instance;
+    _speed = s.videoSpeed;
+    _fit = _fits[s.videoFitIndex.clamp(0, _fits.length - 1)];
+    _looping = s.videoLoop;
+    _muted = s.videoMuted;
+    _volume = s.videoVolume;
+    _brightness = s.videoBrightness;
     _init();
   }
 
@@ -197,17 +316,26 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
     await controller.initialize();
     if (!mounted) return;
     controller.addListener(_onTick);
+    controller.setLooping(_looping);
+    controller.setPlaybackSpeed(_speed);
+    controller.setVolume(_muted ? 0 : _volume);
+    if (_brightness >= 0) {
+      try {
+        await ScreenBrightness().setScreenBrightness(_brightness);
+      } catch (_) {}
+    }
     setState(() => _ready = true);
     if (widget.active) controller.play();
   }
 
   bool _autoNextTriggered = false;
 
+  /// Por defecto, al terminar un video pasa al siguiente automáticamente
+  /// (a menos que esté en modo repetir). Ya no hace falta activarlo cada vez.
   void _onTick() {
     final c = _controller;
     if (c == null || !_ready) return;
-    if (_autoNext &&
-        !_looping &&
+    if (!_looping &&
         !_autoNextTriggered &&
         c.value.position >= c.value.duration &&
         c.value.duration > Duration.zero) {
@@ -249,11 +377,14 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
   void _setSpeed(double speed) {
     setState(() => _speed = speed);
     _controller?.setPlaybackSpeed(speed);
+    SettingsService.instance.setVideoPlayerPrefs(speed: speed);
   }
 
   void _cycleFit() {
     final idx = _fits.indexOf(_fit);
-    setState(() => _fit = _fits[(idx + 1) % _fits.length]);
+    final next = _fits[(idx + 1) % _fits.length];
+    setState(() => _fit = next);
+    SettingsService.instance.setVideoPlayerPrefs(fitIndex: _fits.indexOf(next));
   }
 
   String get _fitLabel => switch (_fit) {
@@ -266,15 +397,50 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
   void _toggleLoop() {
     setState(() => _looping = !_looping);
     _controller?.setLooping(_looping);
-    if (_looping) _autoNext = false;
+    SettingsService.instance.setVideoPlayerPrefs(loop: _looping);
   }
 
-  void _toggleAutoNext() {
-    setState(() => _autoNext = !_autoNext);
-    if (_autoNext) {
-      _looping = false;
-      _controller?.setLooping(false);
+  void _toggleMute() {
+    setState(() => _muted = !_muted);
+    _controller?.setVolume(_muted ? 0 : _volume);
+    SettingsService.instance.setVideoPlayerPrefs(muted: _muted);
+  }
+
+  void _setVolume(double v) {
+    setState(() {
+      _volume = v;
+      _muted = v <= 0;
+    });
+    _controller?.setVolume(_muted ? 0 : v);
+  }
+
+  void _toggleVolumePanel() {
+    setState(() {
+      _showVolumePanel = !_showVolumePanel;
+      if (_showVolumePanel) _showBrightnessPanel = false;
+    });
+  }
+
+  Future<void> _toggleBrightnessPanel() async {
+    if (!_showBrightnessPanel && _brightness < 0) {
+      try {
+        _brightness = await ScreenBrightness().current;
+      } catch (_) {
+        _brightness = 0.5;
+      }
     }
+    if (!mounted) return;
+    setState(() {
+      _showBrightnessPanel = !_showBrightnessPanel;
+      if (_showBrightnessPanel) _showVolumePanel = false;
+    });
+  }
+
+  Future<void> _setBrightness(double v) async {
+    setState(() => _brightness = v);
+    try {
+      await ScreenBrightness().setScreenBrightness(v);
+    } catch (_) {}
   }
 
   void _seekBy(Duration delta, {required bool fromLeft}) {
@@ -334,6 +500,58 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar')),
+        ],
+      ),
+    );
+  }
+
+  Widget _compactIcon(IconData icon, String tooltip, VoidCallback onPressed, {Color? color}) {
+    return IconButton(
+      icon: Icon(icon, color: color ?? Colors.white),
+      tooltip: tooltip,
+      iconSize: 22,
+      padding: const EdgeInsets.all(6),
+      constraints: const BoxConstraints(),
+      visualDensity: VisualDensity.compact,
+      onPressed: onPressed,
+    );
+  }
+
+  Widget _verticalPanel({
+    required Widget icon,
+    required double value,
+    required ValueChanged<double> onChanged,
+    ValueChanged<double>? onChangeEnd,
+  }) {
+    return Container(
+      width: 36,
+      height: 150,
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(18)),
+      child: Column(
+        children: [
+          icon,
+          Expanded(
+            child: RotatedBox(
+              quarterTurns: 3,
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 2,
+                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                  overlayShape: SliderComponentShape.noOverlay,
+                ),
+                child: Slider(
+                  value: value.clamp(0, 1),
+                  min: 0,
+                  max: 1,
+                  activeColor: Colors.deepPurpleAccent,
+                  inactiveColor: Colors.white24,
+                  onChanged: onChanged,
+                  onChangeEnd: onChangeEnd,
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -412,42 +630,63 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
         Positioned(
           top: 8,
           right: 8,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                icon: Icon(_looping ? Icons.repeat_on : Icons.repeat, color: Colors.white),
-                tooltip: 'Repetir este video',
-                onPressed: _toggleLoop,
-              ),
-              IconButton(
-                icon: Icon(
-                  _autoNext ? Icons.skip_next : Icons.playlist_play,
-                  color: _autoNext ? Colors.deepPurpleAccent : Colors.white,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 2),
+            decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(20)),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _compactIcon(
+                  _muted || _volume <= 0 ? Icons.volume_off : Icons.volume_up,
+                  'Silenciar',
+                  _toggleMute,
+                  color: _muted ? Colors.deepPurpleAccent : Colors.white,
                 ),
-                tooltip: 'Reproducir el siguiente al terminar',
-                onPressed: _toggleAutoNext,
-              ),
-              IconButton(
-                icon: const Icon(Icons.aspect_ratio, color: Colors.white),
-                tooltip: 'Ajuste de imagen: $_fitLabel',
-                onPressed: _cycleFit,
-              ),
-              PopupMenuButton<double>(
-                icon: const Icon(Icons.speed, color: Colors.white),
-                tooltip: 'Velocidad de reproducción',
-                initialValue: _speed,
-                onSelected: _setSpeed,
-                itemBuilder: (ctx) =>
-                    _speeds.map((s) => PopupMenuItem(value: s, child: Text('${s}x'))).toList(),
-              ),
-              IconButton(
-                icon: const Icon(Icons.info_outline, color: Colors.white),
-                onPressed: _showInfo,
-              ),
-            ],
+                _compactIcon(Icons.tune, 'Volumen', _toggleVolumePanel,
+                    color: _showVolumePanel ? Colors.deepPurpleAccent : Colors.white),
+                _compactIcon(Icons.brightness_6, 'Brillo', _toggleBrightnessPanel,
+                    color: _showBrightnessPanel ? Colors.deepPurpleAccent : Colors.white),
+                _compactIcon(_looping ? Icons.repeat_on : Icons.repeat, 'Repetir este video', _toggleLoop,
+                    color: _looping ? Colors.deepPurpleAccent : Colors.white),
+                _compactIcon(Icons.aspect_ratio, 'Ajuste de imagen: $_fitLabel', _cycleFit),
+                PopupMenuButton<double>(
+                  icon: const Icon(Icons.speed, color: Colors.white, size: 22),
+                  tooltip: 'Velocidad de reproducción',
+                  initialValue: _speed,
+                  onSelected: _setSpeed,
+                  itemBuilder: (ctx) =>
+                      _speeds.map((s) => PopupMenuItem(value: s, child: Text('${s}x'))).toList(),
+                ),
+                _compactIcon(Icons.info_outline, 'Información', _showInfo),
+              ],
+            ),
           ),
         ),
+        if (_showVolumePanel)
+          Positioned(
+            top: 56,
+            right: 44,
+            child: _verticalPanel(
+              icon: Icon(_muted || _volume <= 0 ? Icons.volume_off : Icons.volume_up,
+                  color: Colors.white, size: 16),
+              value: _muted ? 0 : _volume,
+              onChanged: _setVolume,
+              onChangeEnd: (v) => SettingsService.instance
+                  .setVideoPlayerPrefs(volume: _volume, muted: _muted),
+            ),
+          ),
+        if (_showBrightnessPanel)
+          Positioned(
+            top: 56,
+            right: 44,
+            child: _verticalPanel(
+              icon: const Icon(Icons.brightness_6, color: Colors.white, size: 16),
+              value: _brightness < 0 ? 0.5 : _brightness,
+              onChanged: (v) => _setBrightness(v),
+              onChangeEnd: (v) =>
+                  SettingsService.instance.setVideoPlayerPrefs(brightness: v),
+            ),
+          ),
         Positioned(
           left: 0,
           right: 0,

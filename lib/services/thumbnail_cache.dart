@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_thumbnail/video_thumbnail.dart';
@@ -13,14 +14,58 @@ class ThumbnailCache {
   static final ThumbnailCache instance = ThumbnailCache._();
 
   final Map<String, Future<String?>> _thumbFutures = {};
+  final Map<String, String?> _resolvedThumbs = {};
   final Map<String, Future<Duration?>> _durationFutures = {};
   final Map<String, Duration?> _resolvedDurations = {};
   final _videoInfo = FlutterVideoInfo();
   Directory? _cacheDir;
 
+  // Límite de generación de miniaturas en simultáneo: si al hacer scroll
+  // rápido entran muchas celdas de video a la vez a la pantalla, generarlas
+  // todas al mismo tiempo (cada una es un trabajo nativo de decodificación)
+  // traba la interfaz. Con esto se ponen en cola y se procesan de a pocas.
+  static const int _maxConcurrent = 2;
+  int _running = 0;
+  final List<Future<void> Function()> _queue = [];
+
+  Future<T> _throttle<T>(Future<T> Function() job) {
+    final completer = Completer<T>();
+    Future<void> runner() async {
+      try {
+        final result = await job();
+        completer.complete(result);
+      } catch (e) {
+        completer.completeError(e);
+      } finally {
+        _running--;
+        _drainQueue();
+      }
+    }
+    if (_running < _maxConcurrent) {
+      _running++;
+      runner();
+    } else {
+      _queue.add(runner);
+    }
+    return completer.future;
+  }
+
+  void _drainQueue() {
+    while (_running < _maxConcurrent && _queue.isNotEmpty) {
+      _running++;
+      final next = _queue.removeAt(0);
+      next();
+    }
+  }
+
   /// Duración ya resuelta (sin esperar), o null si todavía no se calculó.
   /// Útil para ordenar listas sin tener que hacer awaits en el comparador.
   Duration? cachedDuration(String videoPath) => _resolvedDurations[videoPath];
+
+  /// Miniatura ya resuelta (sin esperar ni disparar generación), o null si
+  /// todavía no se generó. La devuelve el widget de la grilla para saltarse
+  /// el retraso de "scroll asentado" cuando ya la tiene lista.
+  String? peekThumbnail(String videoPath) => _resolvedThumbs[videoPath];
 
   Future<Directory> _dir() async {
     _cacheDir ??= await getTemporaryDirectory();
@@ -30,7 +75,11 @@ class ThumbnailCache {
   /// Devuelve (generando y cacheando si hace falta) la ruta a un archivo de
   /// imagen con el primer fotograma representativo del video.
   Future<String?> thumbnailFor(String videoPath) {
-    return _thumbFutures.putIfAbsent(videoPath, () => _generateThumb(videoPath));
+    return _thumbFutures.putIfAbsent(videoPath, () async {
+      final result = await _throttle(() => _generateThumb(videoPath));
+      _resolvedThumbs[videoPath] = result;
+      return result;
+    });
   }
 
   Future<String?> _generateThumb(String videoPath) async {

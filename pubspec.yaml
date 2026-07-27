@@ -16,6 +16,7 @@ dependencies:
   path_provider: ^2.1.0
   shizuku_api: ^1.2.0
   shared_preferences: ^2.3.2
+  screen_brightness: 1.0.1
 
 dev_dependencies:
   flutter_lints: ^4.0.0
