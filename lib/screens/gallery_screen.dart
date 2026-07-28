@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../main.dart' show rootStoragePath;
 import '../utils/file_utils.dart';
 import '../services/file_ops.dart';
-import '../services/shizuku_service.dart';
 import '../services/settings_service.dart';
 import '../services/category_service.dart';
 import '../services/folder_stats.dart';
@@ -12,7 +11,6 @@ import '../services/thumbnail_cache.dart';
 import '../widgets/video_tile_thumbnail.dart';
 import '../widgets/move_picker_sheet.dart';
 import 'media_viewer_screen.dart';
-import 'protected_folder_screen.dart';
 
 class GalleryScreen extends StatefulWidget {
   final String path;
@@ -33,11 +31,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   bool get _selectionMode => _selectedFiles.isNotEmpty || _selectedFolders.isNotEmpty;
   bool get _isRoot => widget.path == rootStoragePath;
-
-  static const _quickAccess = [
-    '$rootStoragePath/Android/data',
-    '$rootStoragePath/Android/obb',
-  ];
 
   @override
   void initState() {
@@ -86,8 +79,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
       final isProtected = widget.path.contains('/Android/data') || widget.path.contains('/Android/obb');
       setState(() {
         _error = isProtected
-            ? 'No se pudo abrir esta carpeta (protegida por el sistema).\n'
-                'Probá con "Carpetas protegidas (Shizuku)" desde la pantalla principal.\n$e'
+            ? 'Esta carpeta está protegida por el sistema operativo (a partir de Android 11, '
+                'ni siquiera con el permiso de "Administrar almacenamiento" se puede entrar a '
+                'las carpetas de datos de otras apps). No hay forma de acceder a su contenido '
+                'desde esta app.'
             : 'No se pudo abrir esta carpeta.\n$e';
         _loading = false;
       });
@@ -227,14 +222,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
         _selectedFolders.clear();
       });
 
-  Future<void> _checkShizuku() async {
-    final ok = await ShizukuService.instance.ensureReady(forcePrompt: true);
-    if (!mounted) return;
-    _showSnack(ok
-        ? 'Shizuku activo: se usará como respaldo si el sistema deniega alguna operación.'
-        : 'Shizuku no disponible (no está instalado/corriendo o se negó el permiso).');
-  }
-
   // ---------- Crear / renombrar / borrar carpetas ----------
 
   Future<void> _createFolder() async {
@@ -247,7 +234,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
     }
     final result = await FileOps.createDir(newPath);
     if (result.success) {
-      if (result.usedShizuku) _showSnack('Carpeta creada con Shizuku');
       _load();
     } else {
       _showSnack('Error al crear la carpeta: ${result.error}');
@@ -263,7 +249,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
     if (result.success) {
       await CategoryService.instance.renameFolder(dir.path, newPath);
       FolderStatsService.instance.invalidate(dir.path);
-      if (result.usedShizuku) _showSnack('Renombrado con Shizuku');
       _load();
     } else {
       _showSnack('Error al renombrar: ${result.error}');
@@ -277,7 +262,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
     if (result.success) {
       await CategoryService.instance.forgetFolder(dir.path);
       FolderStatsService.instance.invalidate(dir.path);
-      if (result.usedShizuku) _showSnack('Carpeta eliminada con Shizuku');
       _load();
     } else {
       _showSnack('Error al eliminar: ${result.error}');
@@ -292,41 +276,33 @@ class _GalleryScreenState extends State<GalleryScreen> {
       'Esta acción no se puede deshacer.',
     );
     if (confirm != true) return;
-    var shizukuUsed = false;
     for (final p in _selectedFiles.toList()) {
-      final result = await FileOps.deleteFile(p);
-      if (result.usedShizuku) shizukuUsed = true;
+      await FileOps.deleteFile(p);
     }
     for (final p in _selectedFolders.toList()) {
-      final result = await FileOps.deleteDir(p);
-      if (result.usedShizuku) shizukuUsed = true;
+      await FileOps.deleteDir(p);
       await CategoryService.instance.forgetFolder(p);
     }
     _clearSelection();
     _load();
-    if (shizukuUsed) _showSnack('Algunos elementos se eliminaron con Shizuku');
   }
 
   Future<void> _moveSelected() async {
     final dest = await showMovePickerSheet(context, startPath: rootStoragePath);
     if (dest == null) return;
     var errors = 0;
-    var shizukuUsed = false;
     for (final p in _selectedFiles.toList()) {
       final result = await FileOps.moveFile(p, '$dest/${folderName(p)}');
       if (!result.success) errors++;
-      if (result.usedShizuku) shizukuUsed = true;
     }
     for (final p in _selectedFolders.toList()) {
       final result = await FileOps.moveDir(p, '$dest/${folderName(p)}');
       if (!result.success) errors++;
-      if (result.usedShizuku) shizukuUsed = true;
       await CategoryService.instance.forgetFolder(p);
     }
     _clearSelection();
     _load();
     if (errors > 0) _showSnack('$errors elemento(s) no se pudieron mover');
-    if (shizukuUsed) _showSnack('Algunos elementos se movieron con Shizuku');
   }
 
   void _showSnack(String msg) {
@@ -721,11 +697,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
                   tooltip: 'Orden, filtro y vista',
                   onPressed: _showViewOptions,
                 ),
-                IconButton(
-                  icon: const Icon(Icons.security),
-                  tooltip: 'Activar Shizuku (acceso a carpetas protegidas)',
-                  onPressed: _checkShizuku,
-                ),
                 IconButton(icon: const Icon(Icons.refresh), onPressed: _load),
               ],
       ),
@@ -743,28 +714,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
   Widget _buildBody() {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null) {
-      final isProtected =
-          widget.path.contains('/Android/data') || widget.path.contains('/Android/obb');
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(_error!, textAlign: TextAlign.center),
-              if (isProtected) ...[
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  icon: const Icon(Icons.security),
-                  label: const Text('Abrir esta carpeta con Shizuku'),
-                  onPressed: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => ProtectedFolderScreen(path: widget.path)),
-                  ).then((_) => _load()),
-                ),
-              ],
-            ],
-          ),
+          child: Text(_error!, textAlign: TextAlign.center),
         ),
       );
     }
@@ -796,16 +749,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
                       context,
                       MaterialPageRoute(builder: (_) => GalleryScreen(path: root.path)),
                     ).then((_) => _load()),
-                  ),
-                for (final p in _quickAccess)
-                  ListTile(
-                    leading: const Icon(Icons.folder_special, color: Colors.deepPurpleAccent),
-                    title: Text(folderName(p)),
-                    subtitle: const Text('Carpeta protegida — se abre con Shizuku'),
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => ProtectedFolderScreen(path: p)),
-                    ),
                   ),
                 const Divider(height: 1),
               ]),

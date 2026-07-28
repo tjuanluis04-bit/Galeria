@@ -75,13 +75,11 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
 
     final succeeded = <String>{};
     var errors = 0;
-    var shizukuUsed = false;
     for (final file in targets) {
       final newPath = '$dest/${folderName(file.path)}';
       final result = await FileOps.moveFile(file.path, newPath);
       if (result.success) {
         succeeded.add(file.path);
-        if (result.usedShizuku) shizukuUsed = true;
       } else {
         errors++;
       }
@@ -113,10 +111,6 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     if (errors > 0) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('$errors elemento(s) no se pudieron mover')));
-    }
-    if (shizukuUsed) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Algunos elementos se movieron con Shizuku')));
     }
     if (_files.isEmpty) Navigator.pop(context, true);
   }

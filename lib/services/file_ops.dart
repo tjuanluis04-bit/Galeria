@@ -1,30 +1,24 @@
 import 'dart:io';
-import 'shizuku_service.dart';
 
 class FileOpResult {
   final bool success;
   final String? error;
-  final bool usedShizuku;
-  const FileOpResult({required this.success, this.error, this.usedShizuku = false});
+  const FileOpResult({required this.success, this.error});
 }
 
 /// Capa única para crear, renombrar, mover y borrar carpetas/archivos.
 ///
-/// Primero intenta la operación normal con dart:io (funciona en casi todo el
-/// almacenamiento gracias al permiso "Administrar almacenamiento"). Si el
-/// sistema la deniega (carpetas protegidas tipo Android/data en algunos
-/// dispositivos), y Shizuku está disponible, reintenta la misma operación
-/// como comando de shell con privilegios de Shizuku.
+/// Funciona en todo el almacenamiento accesible gracias al permiso
+/// "Administrar almacenamiento". Algunas carpetas protegidas del sistema
+/// (como Android/data de otras apps) quedan fuera del alcance de esta capa:
+/// eso lo impone Android mismo a partir de la versión 11, no algo que esta
+/// app pueda evitar sin herramientas externas (ver README).
 class FileOps {
-  static String _q(String path) => "'${path.replaceAll("'", "'\\''")}'";
-
   static Future<FileOpResult> createDir(String path) async {
     try {
       await Directory(path).create(recursive: true);
       return const FileOpResult(success: true);
     } catch (e) {
-      final ok = await _shizukuFallback('mkdir -p ${_q(path)}');
-      if (ok) return const FileOpResult(success: true, usedShizuku: true);
       return FileOpResult(success: false, error: e.toString());
     }
   }
@@ -34,8 +28,6 @@ class FileOps {
       await Directory(oldPath).rename(newPath);
       return const FileOpResult(success: true);
     } catch (e) {
-      final ok = await _shizukuFallback('mv ${_q(oldPath)} ${_q(newPath)}');
-      if (ok) return const FileOpResult(success: true, usedShizuku: true);
       return FileOpResult(success: false, error: e.toString());
     }
   }
@@ -45,8 +37,6 @@ class FileOps {
       await Directory(path).delete(recursive: true);
       return const FileOpResult(success: true);
     } catch (e) {
-      final ok = await _shizukuFallback('rm -rf ${_q(path)}');
-      if (ok) return const FileOpResult(success: true, usedShizuku: true);
       return FileOpResult(success: false, error: e.toString());
     }
   }
@@ -56,8 +46,6 @@ class FileOps {
       await File(path).delete();
       return const FileOpResult(success: true);
     } catch (e) {
-      final ok = await _shizukuFallback('rm -f ${_q(path)}');
-      if (ok) return const FileOpResult(success: true, usedShizuku: true);
       return FileOpResult(success: false, error: e.toString());
     }
   }
@@ -72,8 +60,6 @@ class FileOps {
       }
       return const FileOpResult(success: true);
     } catch (e) {
-      final ok = await _shizukuFallback('mv ${_q(srcPath)} ${_q(destPath)}');
-      if (ok) return const FileOpResult(success: true, usedShizuku: true);
       return FileOpResult(success: false, error: e.toString());
     }
   }
@@ -89,8 +75,6 @@ class FileOps {
       }
       return const FileOpResult(success: true);
     } catch (e) {
-      final ok = await _shizukuFallback('mv ${_q(srcPath)} ${_q(destPath)}');
-      if (ok) return const FileOpResult(success: true, usedShizuku: true);
       return FileOpResult(success: false, error: e.toString());
     }
   }
@@ -106,11 +90,5 @@ class FileOps {
         await entity.copy(newPath);
       }
     }
-  }
-
-  static Future<bool> _shizukuFallback(String command) async {
-    final ready = await ShizukuService.instance.ensureReady();
-    if (!ready) return false;
-    return ShizukuService.instance.run(command);
   }
 }
