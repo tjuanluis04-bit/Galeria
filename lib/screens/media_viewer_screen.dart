@@ -744,7 +744,7 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
           ),
         if (_isZoomed)
           Positioned(
-            top: 8,
+            bottom: 110,
             left: 0,
             right: 0,
             child: Center(

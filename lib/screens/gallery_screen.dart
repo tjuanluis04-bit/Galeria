@@ -34,8 +34,13 @@ class _GalleryScreenState extends State<GalleryScreen> {
 
   // ---------- Selección por arrastre (mantener presionado y deslizar) ----------
   final Map<String, GlobalKey> _mediaTileKeys = {};
+  final GlobalKey _scrollAreaKey = GlobalKey();
+  final ScrollController _scrollController = ScrollController();
   Offset? _pointerDownPos;
+  Offset? _lastPointerPos;
   Timer? _longPressTimer;
+  Timer? _edgeScrollTimer;
+  double _edgeScrollSpeed = 0;
   bool _dragSelecting = false;
   String? _dragSelectLastPath;
   bool _suppressNextTap = false;
@@ -62,6 +67,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
   @override
   void dispose() {
     _longPressTimer?.cancel();
+    _edgeScrollTimer?.cancel();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -272,8 +279,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
   }
 
   void _onPointerMove(PointerMoveEvent event) {
+    _lastPointerPos = event.position;
     if (_dragSelecting) {
       _updateDragSelect(event.position);
+      _updateEdgeAutoScroll(event.position);
       return;
     }
     final start = _pointerDownPos;
@@ -287,8 +296,9 @@ class _GalleryScreenState extends State<GalleryScreen> {
   void _onPointerUp(PointerUpEvent event) {
     _longPressTimer?.cancel();
     _pointerDownPos = null;
+    _stopEdgeAutoScroll();
     if (_dragSelecting) {
-      _dragSelecting = false;
+      setState(() => _dragSelecting = false);
       _dragSelectLastPath = null;
       // Evita que el "tap" que llega justo al soltar el dedo desmarque el
       // elemento que se acaba de seleccionar con el toque largo.
@@ -299,19 +309,70 @@ class _GalleryScreenState extends State<GalleryScreen> {
   void _onPointerCancel(PointerCancelEvent event) {
     _longPressTimer?.cancel();
     _pointerDownPos = null;
-    _dragSelecting = false;
+    _stopEdgeAutoScroll();
+    if (_dragSelecting) setState(() => _dragSelecting = false);
     _dragSelectLastPath = null;
+  }
+
+  // Si el dedo se acerca al borde superior o inferior de la lista mientras se
+  // está seleccionando por arrastre, la desplaza sola en esa dirección hasta
+  // que el dedo se aleje del borde o se suelte.
+  static const double _edgeZone = 90;
+  static const double _edgeMaxSpeed = 16; // píxeles por "tick" (~60 veces/seg)
+
+  void _updateEdgeAutoScroll(Offset globalPosition) {
+    final box = _scrollAreaKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached) {
+      _stopEdgeAutoScroll();
+      return;
+    }
+    final local = box.globalToLocal(globalPosition);
+    final height = box.size.height;
+    double speed = 0;
+    if (local.dy >= 0 && local.dy < _edgeZone) {
+      speed = -_edgeMaxSpeed * ((_edgeZone - local.dy) / _edgeZone);
+    } else if (local.dy <= height && local.dy > height - _edgeZone) {
+      speed = _edgeMaxSpeed * ((local.dy - (height - _edgeZone)) / _edgeZone);
+    }
+    if (speed == 0) {
+      _stopEdgeAutoScroll();
+      return;
+    }
+    _edgeScrollSpeed = speed;
+    _edgeScrollTimer ??= Timer.periodic(const Duration(milliseconds: 16), (_) => _tickEdgeAutoScroll());
+  }
+
+  void _tickEdgeAutoScroll() {
+    if (!_dragSelecting || _edgeScrollSpeed == 0 || !_scrollController.hasClients) {
+      _stopEdgeAutoScroll();
+      return;
+    }
+    final position = _scrollController.position;
+    final target =
+        (position.pixels + _edgeScrollSpeed).clamp(position.minScrollExtent, position.maxScrollExtent);
+    if (target == position.pixels) return; // ya llegó al principio/final de la lista
+    _scrollController.jumpTo(target);
+    // Con la lista ya movida, el dedo (quieto en la pantalla) ahora "toca"
+    // una miniatura distinta: se revisa de nuevo para seguir marcando.
+    final lastPos = _lastPointerPos;
+    if (lastPos != null) _updateDragSelect(lastPos);
+  }
+
+  void _stopEdgeAutoScroll() {
+    _edgeScrollTimer?.cancel();
+    _edgeScrollTimer = null;
+    _edgeScrollSpeed = 0;
   }
 
   void _startDragSelect(Offset globalPosition) {
     final path = _filePathAt(globalPosition);
     if (path == null) return;
-    _dragSelecting = true;
     _dragSelectLastPath = path;
     HapticFeedback.mediumImpact();
-    if (!_selectedFiles.contains(path)) {
-      setState(() => _selectedFiles.add(path));
-    }
+    setState(() {
+      _dragSelecting = true;
+      _selectedFiles.add(path);
+    });
   }
 
   void _updateDragSelect(Offset globalPosition) {
@@ -810,6 +871,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
               child: const Icon(Icons.create_new_folder_outlined),
             ),
       body: Listener(
+        key: _scrollAreaKey,
         onPointerDown: _onPointerDown,
         onPointerMove: _onPointerMove,
         onPointerUp: _onPointerUp,
@@ -837,6 +899,15 @@ class _GalleryScreenState extends State<GalleryScreen> {
     return RefreshIndicator(
       onRefresh: _load,
       child: CustomScrollView(
+        controller: _scrollController,
+        // Mientras se arrastra el dedo para seleccionar en lote, se bloquea
+        // el scroll: si no, el gesto de deslizar hacia arriba/abajo termina
+        // moviendo la lista en vez de seguir marcando elementos. El
+        // auto-scroll en los bordes sigue funcionando porque se hace de
+        // forma programática (jumpTo), no arrastrando.
+        physics: _dragSelecting
+            ? const NeverScrollableScrollPhysics()
+            : const AlwaysScrollableScrollPhysics(),
         slivers: [
           if (_isRoot)
             SliverToBoxAdapter(
