@@ -204,9 +204,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                 if (isVideoFile(file.path)) {
                   return _InlineVideoPage(file: file, active: i == _index);
                 }
-                return InteractiveViewer(
-                  child: Center(child: Image.file(file)),
-                );
+                return _InlineImagePage(file: file);
               },
             ),
             // Casilla circular de selección para mover varias fotos/videos
@@ -257,6 +255,99 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   }
 }
 
+class _InlineImagePage extends StatefulWidget {
+  final File file;
+  const _InlineImagePage({required this.file});
+
+  @override
+  State<_InlineImagePage> createState() => _InlineImagePageState();
+}
+
+class _InlineImagePageState extends State<_InlineImagePage> {
+  final TransformationController _zoomController = TransformationController();
+  bool _isZoomed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _zoomController.addListener(_onZoomChanged);
+  }
+
+  @override
+  void dispose() {
+    _zoomController.removeListener(_onZoomChanged);
+    _zoomController.dispose();
+    super.dispose();
+  }
+
+  void _onZoomChanged() {
+    final zoomed = _zoomController.value.getMaxScaleOnAxis() > 1.01;
+    if (zoomed != _isZoomed) setState(() => _isZoomed = zoomed);
+  }
+
+  void _resetZoom() => _zoomController.value = Matrix4.identity();
+
+  void _goAdjacent(bool forward) {
+    final page = context.findAncestorStateOfType<_MediaViewerScreenState>();
+    if (page == null) return;
+    if (forward) {
+      page._pageController.nextPage(duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+    } else {
+      page._pageController.previousPage(duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        InteractiveViewer(
+          transformationController: _zoomController,
+          minScale: 1.0,
+          maxScale: 6.0,
+          child: Center(child: Image.file(widget.file)),
+        ),
+        // Zonas laterales: un toque pasa a la foto/video siguiente o anterior.
+        // Se desactivan mientras hay zoom para no interrumpir el paneo.
+        Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: MediaQuery.of(context).size.width * 0.22,
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: _isZoomed ? null : () => _goAdjacent(false),
+          ),
+        ),
+        Positioned(
+          right: 0,
+          top: 0,
+          bottom: 0,
+          width: MediaQuery.of(context).size.width * 0.22,
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: _isZoomed ? null : () => _goAdjacent(true),
+          ),
+        ),
+        if (_isZoomed)
+          Positioned(
+            bottom: 24,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: FilledButton.icon(
+                onPressed: _resetZoom,
+                style: FilledButton.styleFrom(backgroundColor: Colors.black54),
+                icon: const Icon(Icons.zoom_out_map, size: 18),
+                label: const Text('Restablecer zoom'),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class _InlineVideoPage extends StatefulWidget {
   final File file;
   final bool active;
@@ -284,6 +375,9 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
   bool _seekBubbleLeft = false;
   Timer? _seekBubbleTimer;
 
+  final TransformationController _zoomController = TransformationController();
+  bool _isZoomed = false;
+
   static const List<double> _speeds = [
     0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0,
     3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0,
@@ -301,7 +395,25 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
     _muted = s.videoMuted;
     _volume = s.videoVolume;
     _brightness = s.videoBrightness;
+    _zoomController.addListener(_onZoomChanged);
     _init();
+  }
+
+  void _onZoomChanged() {
+    final zoomed = _zoomController.value.getMaxScaleOnAxis() > 1.01;
+    if (zoomed != _isZoomed) setState(() => _isZoomed = zoomed);
+  }
+
+  void _resetZoom() => _zoomController.value = Matrix4.identity();
+
+  void _goAdjacent(bool forward) {
+    final page = context.findAncestorStateOfType<_MediaViewerScreenState>();
+    if (page == null) return;
+    if (forward) {
+      page._pageController.nextPage(duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+    } else {
+      page._pageController.previousPage(duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+    }
   }
 
   Future<void> _init() async {
@@ -359,6 +471,8 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
     _seekBubbleTimer?.cancel();
     _controller?.removeListener(_onTick);
     _controller?.dispose();
+    _zoomController.removeListener(_onZoomChanged);
+    _zoomController.dispose();
     super.dispose();
   }
 
@@ -560,15 +674,20 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
     return Stack(
       children: [
         Center(
-          child: GestureDetector(
-            onTap: _togglePlay,
-            child: SizedBox.expand(
-              child: FittedBox(
-                fit: _fit,
-                child: SizedBox(
-                  width: controller.value.size.width,
-                  height: controller.value.size.height,
-                  child: VideoPlayer(controller),
+          child: InteractiveViewer(
+            transformationController: _zoomController,
+            minScale: 1.0,
+            maxScale: 6.0,
+            child: GestureDetector(
+              onTap: _togglePlay,
+              child: SizedBox.expand(
+                child: FittedBox(
+                  fit: _fit,
+                  child: SizedBox(
+                    width: controller.value.size.width,
+                    height: controller.value.size.height,
+                    child: VideoPlayer(controller),
+                  ),
                 ),
               ),
             ),
@@ -584,6 +703,7 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
           width: MediaQuery.of(context).size.width * 0.3,
           child: GestureDetector(
             behavior: HitTestBehavior.translucent,
+            onTap: _isZoomed ? null : () => _goAdjacent(false),
             onDoubleTap: () => _seekBy(const Duration(seconds: -10), fromLeft: true),
           ),
         ),
@@ -594,6 +714,7 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
           width: MediaQuery.of(context).size.width * 0.3,
           child: GestureDetector(
             behavior: HitTestBehavior.translucent,
+            onTap: _isZoomed ? null : () => _goAdjacent(true),
             onDoubleTap: () => _seekBy(const Duration(seconds: 10), fromLeft: false),
           ),
         ),
@@ -618,6 +739,23 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
                     Text('${_seekBubbleSeconds!.abs().round()}s', style: const TextStyle(color: Colors.white)),
                   ],
                 ),
+              ),
+            ),
+          ),
+        if (_isZoomed)
+          Positioned(
+            top: 8,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: FilledButton.icon(
+                onPressed: _resetZoom,
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.black54,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                ),
+                icon: const Icon(Icons.zoom_out_map, size: 18),
+                label: const Text('Restablecer zoom'),
               ),
             ),
           ),

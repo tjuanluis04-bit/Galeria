@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import '../main.dart' show rootStoragePath;
 import '../utils/file_utils.dart';
 import '../services/file_ops.dart';
@@ -29,6 +32,14 @@ class _GalleryScreenState extends State<GalleryScreen> {
   final Set<String> _selectedFolders = {};
   List<StorageRoot> _extraRoots = [];
 
+  // ---------- Selección por arrastre (mantener presionado y deslizar) ----------
+  final Map<String, GlobalKey> _mediaTileKeys = {};
+  Offset? _pointerDownPos;
+  Timer? _longPressTimer;
+  bool _dragSelecting = false;
+  String? _dragSelectLastPath;
+  bool _suppressNextTap = false;
+
   bool get _selectionMode => _selectedFiles.isNotEmpty || _selectedFolders.isNotEmpty;
   bool get _isRoot => widget.path == rootStoragePath;
 
@@ -46,6 +57,12 @@ class _GalleryScreenState extends State<GalleryScreen> {
       if (mounted) setState(() => _extraRoots = roots.where((r) => r.path != rootStoragePath).toList());
     }
     _load();
+  }
+
+  @override
+  void dispose() {
+    _longPressTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -68,6 +85,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
         }
       }
       if (!mounted) return;
+      final validPaths = media.map((f) => f.path).toSet();
+      _mediaTileKeys.removeWhere((k, _) => !validPaths.contains(k));
       setState(() {
         _folders = folders;
         _mediaFiles = media;
@@ -221,6 +240,89 @@ class _GalleryScreenState extends State<GalleryScreen> {
         _selectedFiles.clear();
         _selectedFolders.clear();
       });
+
+  // ---------- Selección por arrastre (mantener presionado y deslizar) ----------
+  //
+  // Se implementa con un Listener (eventos de puntero "en crudo") en vez de
+  // GestureDetector.onLongPress para no competir por el gesto con el onTap de
+  // cada miniatura ni con el onLongPress de las carpetas: un Listener nunca
+  // "reclama" el gesto, solo observa, así que el resto de la UI sigue
+  // funcionando exactamente igual que antes.
+
+  String? _filePathAt(Offset globalPosition) {
+    for (final entry in _mediaTileKeys.entries) {
+      final ctx = entry.value.currentContext;
+      if (ctx == null) continue;
+      final box = ctx.findRenderObject() as RenderBox?;
+      if (box == null || !box.attached) continue;
+      final rect = box.localToGlobal(Offset.zero) & box.size;
+      if (rect.contains(globalPosition)) return entry.key;
+    }
+    return null;
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    _pointerDownPos = event.position;
+    _longPressTimer?.cancel();
+    _longPressTimer = Timer(kLongPressTimeout, () {
+      final pos = _pointerDownPos;
+      if (pos == null) return;
+      _startDragSelect(pos);
+    });
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    if (_dragSelecting) {
+      _updateDragSelect(event.position);
+      return;
+    }
+    final start = _pointerDownPos;
+    if (start != null && (event.position - start).distance > kTouchSlop) {
+      // Se movió antes de completarse el toque largo: es un scroll normal.
+      _longPressTimer?.cancel();
+      _pointerDownPos = null;
+    }
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    _longPressTimer?.cancel();
+    _pointerDownPos = null;
+    if (_dragSelecting) {
+      _dragSelecting = false;
+      _dragSelectLastPath = null;
+      // Evita que el "tap" que llega justo al soltar el dedo desmarque el
+      // elemento que se acaba de seleccionar con el toque largo.
+      _suppressNextTap = true;
+    }
+  }
+
+  void _onPointerCancel(PointerCancelEvent event) {
+    _longPressTimer?.cancel();
+    _pointerDownPos = null;
+    _dragSelecting = false;
+    _dragSelectLastPath = null;
+  }
+
+  void _startDragSelect(Offset globalPosition) {
+    final path = _filePathAt(globalPosition);
+    if (path == null) return;
+    _dragSelecting = true;
+    _dragSelectLastPath = path;
+    HapticFeedback.mediumImpact();
+    if (!_selectedFiles.contains(path)) {
+      setState(() => _selectedFiles.add(path));
+    }
+  }
+
+  void _updateDragSelect(Offset globalPosition) {
+    final path = _filePathAt(globalPosition);
+    if (path == null || path == _dragSelectLastPath) return;
+    _dragSelectLastPath = path;
+    if (!_selectedFiles.contains(path)) {
+      HapticFeedback.selectionClick();
+      setState(() => _selectedFiles.add(path));
+    }
+  }
 
   // ---------- Crear / renombrar / borrar carpetas ----------
 
@@ -707,7 +809,13 @@ class _GalleryScreenState extends State<GalleryScreen> {
               tooltip: 'Nueva carpeta',
               child: const Icon(Icons.create_new_folder_outlined),
             ),
-      body: _buildBody(),
+      body: Listener(
+        onPointerDown: _onPointerDown,
+        onPointerMove: _onPointerMove,
+        onPointerUp: _onPointerUp,
+        onPointerCancel: _onPointerCancel,
+        child: _buildBody(),
+      ),
     );
   }
 
@@ -832,15 +940,20 @@ class _GalleryScreenState extends State<GalleryScreen> {
     final file = media[index];
     final selected = _selectedFiles.contains(file.path);
     final isVideo = isVideoFile(file.path);
+    final key = _mediaTileKeys.putIfAbsent(file.path, () => GlobalKey());
     return GestureDetector(
+      key: key,
       onTap: () {
+        if (_suppressNextTap) {
+          _suppressNextTap = false;
+          return;
+        }
         if (_selectionMode) {
           _toggleSelectFile(file.path);
           return;
         }
         _openViewer(index);
       },
-      onLongPress: () => _toggleSelectFile(file.path),
       child: Stack(
         fit: StackFit.expand,
         children: [

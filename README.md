@@ -37,6 +37,17 @@ y subcarpetas del celular, con gestión de archivos y edición avanzada incluida
   prioriza cambios de plano reales en vez de cortar por tiempo fijo).
 - Todos los ajustes de vista y de reproducción se guardan en el celular y se
   recuerdan la próxima vez que abrís la app.
+- Navegación por toques laterales en el visor: un toque cerca del borde
+  izquierdo/derecho de una foto o video pasa al anterior/siguiente, sin
+  necesidad de deslizar. En video convive con el doble-toque de avance/
+  retroceso de 10s en la misma zona.
+- Selección por arrastre en la grilla: mantené presionada una foto/video y,
+  sin soltar el dedo, deslizá sobre otras para ir marcándolas en lote (igual
+  que seleccionar texto arrastrando el cursor). El botón de mover ya
+  existente mueve todo lo marcado así.
+- Zoom interactivo (pellizcar con dos dedos) en fotos y videos, con un botón
+  de "Restablecer zoom" que aparece automáticamente apenas se altera el
+  encuadre original.
 
 ## Carpetas protegidas por el sistema (Android/data, Android/obb)
 
@@ -44,8 +55,7 @@ Desde Android 11, el sistema operativo bloquea el acceso a las carpetas de
 datos de otras apps (`Android/data/<paquete>`, `Android/obb/<paquete>`) para
 **cualquier app**, incluso con el permiso de "Administrar almacenamiento"
 concedido. No es una limitación de esta app: es una restricción de privacidad
-que Google impuso a nivel de sistema operativo, y no hay forma de saltársela
-sin herramientas externas (root, ADB, o una app puente como Shizuku).
+que Google impuso a nivel de sistema operativo.
 
 Se probó agregar soporte para Shizuku en una versión anterior, pero la
 librería que permite usarlo desde Flutter (`shizuku_api`) trae dependencias
@@ -53,19 +63,22 @@ internas incompatibles con las versiones actuales de Android/Gradle, y
 rompía la compilación de forma reiterada. Se decidió sacarla para mantener el
 proyecto estable.
 
-**Alternativa real que sí es compatible con Android moderno:** el sistema
-operativo tiene su propio mecanismo pensado exactamente para este caso, el
-**Storage Access Framework (SAF)**. Con SAF, la propia app le pide al sistema
-que abra su selector de carpetas nativo; el usuario elige (por ejemplo)
-`Android/data/com.whatsapp`, y desde ese momento la app queda autorizada a
-leer/escribir ahí sin pedir el permiso de nuevo, sin instalar nada externo ni
-usar ADB o root. Es el método que usan los administradores de archivos
-"serios" en Android 11+.
+**Corrección importante:** en una respuesta anterior se mencionó que el
+**Storage Access Framework (SAF)** podía ser una alternativa a Shizuku para
+esto. Eso fue un error — se investigó más a fondo y el propio selector de
+carpetas de SAF (`ACTION_OPEN_DOCUMENT_TREE`) **bloquea explícitamente** la
+selección de `Android/data`, `Android/obb` y sus subcarpetas desde Android 11
+en adelante, exactamente igual que el resto de las APIs de archivos. Es una
+restricción impuesta a nivel del selector del sistema operativo, no algo que
+dependa de qué librería se use.
 
-Esto todavía no está integrado en este proyecto (para no repetir el mismo
-problema de agregar una dependencia nueva sin poder probarla primero). Si
-querés que lo agregue en una próxima vuelta, avisame y lo hacemos como un
-cambio aparte, bien probado antes de entregarlo.
+En resumen: **no existe ninguna forma, sin root ni ADB, de que una app normal
+navegue el contenido de `Android/data` de otras apps en Android 11+.** Esto
+incluye a los administradores de archivos más conocidos (Google Files,
+administradores de fabricantes, etc.), que tampoco pueden entrar ahí salvo
+con permisos especiales de sistema que no están disponibles para apps de
+terceros. El resto del almacenamiento (DCIM, Pictures, Download, carpetas
+propias, tarjeta SD, etc.) funciona con normalidad.
 
 ## Cómo compilar el APK con GitHub Actions
 
