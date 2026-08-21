@@ -45,6 +45,9 @@ class SettingsService {
   bool mosaicSceneDetection = false;
   bool mosaicShowTimestamps = false;
 
+  // ---- Presentación de imágenes (slideshow) ----
+  double slideshowSeconds = 3;
+
   Future<void> load() async {
     _prefs ??= await SharedPreferences.getInstance();
     final p = _prefs!;
@@ -71,6 +74,8 @@ class SettingsService {
     mosaicTileCount = p.getInt('mosaicTileCount') ?? 9;
     mosaicSceneDetection = p.getBool('mosaicSceneDetection') ?? false;
     mosaicShowTimestamps = p.getBool('mosaicShowTimestamps') ?? false;
+
+    slideshowSeconds = p.getDouble('slideshowSeconds') ?? 3;
   }
 
   Future<void> _save() async {
@@ -99,6 +104,8 @@ class SettingsService {
     await p.setInt('mosaicTileCount', mosaicTileCount);
     await p.setBool('mosaicSceneDetection', mosaicSceneDetection);
     await p.setBool('mosaicShowTimestamps', mosaicShowTimestamps);
+
+    await p.setDouble('slideshowSeconds', slideshowSeconds);
   }
 
   Future<void> setVideoIndicator(VideoIndicator v) async {
@@ -173,6 +180,11 @@ class SettingsService {
     if (tileCount != null) mosaicTileCount = tileCount;
     if (sceneDetection != null) mosaicSceneDetection = sceneDetection;
     if (showTimestamps != null) mosaicShowTimestamps = showTimestamps;
+    await _save();
+  }
+
+  Future<void> setSlideshowSeconds(double seconds) async {
+    slideshowSeconds = seconds;
     await _save();
   }
 }

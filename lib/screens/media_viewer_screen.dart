@@ -9,6 +9,7 @@ import '../services/file_ops.dart';
 import '../services/settings_service.dart';
 import '../widgets/move_picker_sheet.dart';
 import 'mosaic_screen.dart';
+import 'social_preview_screen.dart';
 
 /// Visor a pantalla completa para fotos y videos, con deslizamiento para
 /// pasar al siguiente/anterior sin volver a la grilla, y acciones rápidas
@@ -27,6 +28,63 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   late List<File> _files;
   late int _index;
   bool _changed = false;
+  bool _pagingEnabled = true;
+  bool _slideshowActive = false;
+  Timer? _slideshowTimer;
+
+  void setPagingEnabled(bool value) {
+    if (value == _pagingEnabled) return;
+    setState(() => _pagingEnabled = value);
+  }
+
+  void _toggleSlideshow() {
+    setState(() => _slideshowActive = !_slideshowActive);
+    if (_slideshowActive) {
+      _scheduleSlideshowStep();
+    } else {
+      _slideshowTimer?.cancel();
+    }
+  }
+
+  Future<void> _pickSlideshowSpeed() async {
+    final options = <double>[1.5, 2, 3, 5, 8, 10];
+    final chosen = await showDialog<double>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Segundos entre imágenes'),
+        children: [
+          for (final s in options)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, s),
+              child: Text('${s.toStringAsFixed(s == s.roundToDouble() ? 0 : 1)}s'),
+            ),
+        ],
+      ),
+    );
+    if (chosen != null) {
+      await SettingsService.instance.setSlideshowSeconds(chosen);
+      if (_slideshowActive) _scheduleSlideshowStep();
+    }
+  }
+
+  /// Programa el siguiente avance automático. Solo avanza mientras se está
+  /// mirando una imagen: si el elemento actual es un video, se espera a que
+  /// termine solo (ya avanza automáticamente por su cuenta al acabar).
+  void _scheduleSlideshowStep() {
+    _slideshowTimer?.cancel();
+    if (!_slideshowActive || _files.isEmpty) return;
+    final current = _files[_index.clamp(0, _files.length - 1)];
+    if (isVideoFile(current.path)) return;
+    final seconds = SettingsService.instance.slideshowSeconds;
+    _slideshowTimer = Timer(Duration(milliseconds: (seconds * 1000).round()), () {
+      if (!mounted || !_slideshowActive) return;
+      if (_index < _files.length - 1) {
+        _pageController.nextPage(duration: const Duration(milliseconds: 400), curve: Curves.easeOut);
+      } else {
+        setState(() => _slideshowActive = false);
+      }
+    });
+  }
 
   /// Rutas marcadas con la casilla circular mientras se desliza, para poder
   /// moverlas todas juntas sin salir del visor. El mover individual (sin
@@ -44,6 +102,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   @override
   void dispose() {
     _pageController.dispose();
+    _slideshowTimer?.cancel();
     // Por si algún video de acá adentro cambió el brillo de la app, se
     // restaura el brillo normal del sistema al salir del visor.
     try {
@@ -115,14 +174,21 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     if (_files.isEmpty) Navigator.pop(context, true);
   }
 
-  Future<void> _deleteCurrent() async {
+  Future<void> _deleteSelectedOrCurrent() async {
     if (_files.isEmpty) return;
-    final current = _files[_index];
+    final targets = _selected.isNotEmpty
+        ? _files.where((f) => _selected.contains(f.path)).toList()
+        : [_files[_index]];
+
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Confirmar'),
-        content: Text('¿Eliminar "${folderName(current.path)}"? No se puede deshacer.'),
+        content: Text(
+          targets.length == 1
+              ? '¿Eliminar "${folderName(targets.first.path)}"? No se puede deshacer.'
+              : '¿Eliminar ${targets.length} elementos seleccionados? No se puede deshacer.',
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Eliminar')),
@@ -130,22 +196,34 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
       ),
     );
     if (confirm != true) return;
-    final result = await FileOps.deleteFile(current.path);
-    if (!mounted) return;
-    if (result.success) {
-      _changed = true;
-      final removedLast = _index == _files.length - 1;
-      setState(() {
-        _files.removeAt(_index);
-        _selected.remove(current.path);
-        if (removedLast) _index = _files.length - 1;
-      });
-      if (_files.isEmpty) Navigator.pop(context, true);
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('No se pudo eliminar: ${result.error ?? ""}')),
-      );
+
+    final succeeded = <String>{};
+    var errors = 0;
+    for (final file in targets) {
+      final result = await FileOps.deleteFile(file.path);
+      if (result.success) {
+        succeeded.add(file.path);
+      } else {
+        errors++;
+      }
     }
+    if (!mounted) return;
+
+    final currentPath = _files[_index].path;
+    setState(() {
+      if (succeeded.isNotEmpty) _changed = true;
+      _files.removeWhere((f) => succeeded.contains(f.path));
+      _selected.removeWhere((p) => succeeded.contains(p));
+      if (_files.isNotEmpty) {
+        final stillIdx = _files.indexWhere((f) => f.path == currentPath);
+        _index = stillIdx != -1 ? stillIdx : _index.clamp(0, _files.length - 1);
+      }
+    });
+    if (errors > 0) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('$errors elemento(s) no se pudieron eliminar')));
+    }
+    if (_files.isEmpty) Navigator.pop(context, true);
   }
 
   @override
@@ -170,6 +248,26 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
           backgroundColor: Colors.black,
           title: Text('${_index + 1} / ${_files.length}', style: const TextStyle(fontSize: 14)),
           actions: [
+            if (!isVideoFile(current.path))
+              GestureDetector(
+                onLongPress: _pickSlideshowSpeed,
+                child: IconButton(
+                  icon: Icon(_slideshowActive ? Icons.pause_circle_outline : Icons.slideshow),
+                  tooltip: _slideshowActive
+                      ? 'Detener presentación'
+                      : 'Presentación automática (mantené presionado para elegir velocidad)',
+                  onPressed: _toggleSlideshow,
+                ),
+              ),
+            if (!isVideoFile(current.path))
+              IconButton(
+                icon: const Icon(Icons.crop_free),
+                tooltip: 'Preview para redes sociales',
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => SocialPreviewScreen(file: current)),
+                ),
+              ),
             if (isVideoFile(current.path))
               IconButton(
                 icon: const Icon(Icons.auto_awesome_mosaic),
@@ -188,8 +286,10 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
             ),
             IconButton(
               icon: const Icon(Icons.delete_outline),
-              tooltip: 'Eliminar',
-              onPressed: _deleteCurrent,
+              tooltip: _selected.isEmpty
+                  ? 'Eliminar'
+                  : 'Eliminar ${_selected.length} elemento(s) seleccionados',
+              onPressed: _deleteSelectedOrCurrent,
             ),
           ],
         ),
@@ -197,8 +297,12 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
           children: [
             PageView.builder(
               controller: _pageController,
+              physics: _pagingEnabled ? const PageScrollPhysics() : const NeverScrollableScrollPhysics(),
               itemCount: _files.length,
-              onPageChanged: (i) => setState(() => _index = i),
+              onPageChanged: (i) {
+                setState(() => _index = i);
+                if (_slideshowActive) _scheduleSlideshowStep();
+              },
               itemBuilder: (ctx, i) {
                 final file = _files[i];
                 if (isVideoFile(file.path)) {
@@ -297,15 +401,49 @@ class _InlineImagePageState extends State<_InlineImagePage> {
     }
   }
 
+  // Mientras haya más de un dedo en pantalla (pellizco para zoom), se
+  // bloquea el deslizamiento del visor: si no, el gesto de acercar/alejar
+  // se confunde con "pasar a la foto siguiente" y la imagen se corre.
+  void _onInteractionStart(ScaleStartDetails details) {
+    if (details.pointerCount >= 2) {
+      context.findAncestorStateOfType<_MediaViewerScreenState>()?.setPagingEnabled(false);
+    }
+  }
+
+  void _onInteractionEnd(ScaleEndDetails details) {
+    context.findAncestorStateOfType<_MediaViewerScreenState>()?.setPagingEnabled(true);
+  }
+
+  Offset _doubleTapPosition = Offset.zero;
+
+  void _handleDoubleTap() {
+    if (_isZoomed) {
+      _resetZoom();
+      return;
+    }
+    const targetScale = 3.0;
+    final x = -_doubleTapPosition.dx * (targetScale - 1);
+    final y = -_doubleTapPosition.dy * (targetScale - 1);
+    _zoomController.value = Matrix4.identity()
+      ..translate(x, y)
+      ..scale(targetScale);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Stack(
       children: [
-        InteractiveViewer(
-          transformationController: _zoomController,
-          minScale: 1.0,
-          maxScale: 6.0,
-          child: Center(child: Image.file(widget.file)),
+        GestureDetector(
+          onDoubleTapDown: (details) => _doubleTapPosition = details.localPosition,
+          onDoubleTap: _handleDoubleTap,
+          child: InteractiveViewer(
+            transformationController: _zoomController,
+            minScale: 1.0,
+            maxScale: 6.0,
+            onInteractionStart: _onInteractionStart,
+            onInteractionEnd: _onInteractionEnd,
+            child: Center(child: Image.file(widget.file)),
+          ),
         ),
         // Zonas laterales: un toque pasa a la foto/video siguiente o anterior.
         // Se desactivan mientras hay zoom para no interrumpir el paneo.
@@ -360,6 +498,7 @@ class _InlineVideoPage extends StatefulWidget {
 class _InlineVideoPageState extends State<_InlineVideoPage> {
   VideoPlayerController? _controller;
   bool _ready = false;
+  String? _errorMessage;
 
   late double _speed;
   late BoxFit _fit;
@@ -370,6 +509,7 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
 
   bool _showVolumePanel = false;
   bool _showBrightnessPanel = false;
+  double? _scrubPreviewMs;
 
   double? _seekBubbleSeconds; // si no es null, muestra el "+10s"/"-10s" a un lado
   bool _seekBubbleLeft = false;
@@ -419,8 +559,19 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
   Future<void> _init() async {
     final controller = VideoPlayerController.file(widget.file);
     _controller = controller;
-    await controller.initialize();
+    try {
+      await controller.initialize();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _errorMessage = 'No se pudo reproducir este video.\n$e');
+      return;
+    }
     if (!mounted) return;
+    if (controller.value.hasError) {
+      setState(() => _errorMessage =
+          'No se pudo reproducir este video.\n${controller.value.errorDescription ?? ''}');
+      return;
+    }
     controller.addListener(_onTick);
     controller.setLooping(_looping);
     controller.setPlaybackSpeed(_speed);
@@ -438,13 +589,24 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
 
   /// Por defecto, al terminar un video pasa al siguiente automáticamente
   /// (a menos que esté en modo repetir). Ya no hace falta activarlo cada vez.
+  ///
+  /// Se exige una duración mínima real (más de medio segundo) antes de
+  /// considerar "terminado": algunos videos dañados o con códecs no
+  /// soportados reportan una duración casi cero apenas se abren, y sin este
+  /// resguardo la app los interpretaba como "ya terminados" y pasaba sola al
+  /// siguiente sin darle chance de reproducirse ni avisar del problema.
   void _onTick() {
     final c = _controller;
     if (c == null || !_ready) return;
+    if (c.value.hasError && _errorMessage == null) {
+      setState(() => _errorMessage =
+          'No se pudo reproducir este video.\n${c.value.errorDescription ?? ''}');
+      return;
+    }
     if (!_looping &&
         !_autoNextTriggered &&
-        c.value.position >= c.value.duration &&
-        c.value.duration > Duration.zero) {
+        c.value.duration.inMilliseconds > 500 &&
+        c.value.position >= c.value.duration) {
       _autoNextTriggered = true;
       final page = context.findAncestorStateOfType<_MediaViewerScreenState>();
       page?._pageController.nextPage(
@@ -668,6 +830,27 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
   @override
   Widget build(BuildContext context) {
     final controller = _controller;
+    if (_errorMessage != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.error_outline, color: Colors.white54, size: 40),
+              const SizedBox(height: 12),
+              Text(_errorMessage!, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white70)),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: () => _goAdjacent(true),
+                icon: const Icon(Icons.skip_next),
+                label: const Text('Siguiente'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     if (!_ready || controller == null) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -678,6 +861,14 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
             transformationController: _zoomController,
             minScale: 1.0,
             maxScale: 6.0,
+            onInteractionStart: (details) {
+              if (details.pointerCount >= 2) {
+                context.findAncestorStateOfType<_MediaViewerScreenState>()?.setPagingEnabled(false);
+              }
+            },
+            onInteractionEnd: (details) {
+              context.findAncestorStateOfType<_MediaViewerScreenState>()?.setPagingEnabled(true);
+            },
             child: GestureDetector(
               onTap: _togglePlay,
               child: SizedBox.expand(
@@ -835,9 +1026,13 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
                       final pos = value.position;
                       final dur = value.duration;
                       final maxMs = dur.inMilliseconds > 0 ? dur.inMilliseconds.toDouble() : 1.0;
+                      final sliderMs = (_scrubPreviewMs ?? pos.inMilliseconds.toDouble())
+                          .clamp(0, maxMs)
+                          .toDouble();
                       return Row(
                         children: [
-                          Text(_fmtDuration(pos), style: const TextStyle(color: Colors.white, fontSize: 11)),
+                          Text(_fmtDuration(Duration(milliseconds: sliderMs.round())),
+                              style: const TextStyle(color: Colors.white, fontSize: 11)),
                           Expanded(
                             child: SliderTheme(
                               data: SliderTheme.of(context).copyWith(
@@ -846,12 +1041,20 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
                                 overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
                               ),
                               child: Slider(
-                                value: pos.inMilliseconds.clamp(0, maxMs.round()).toDouble(),
+                                value: sliderMs,
                                 min: 0,
                                 max: maxMs,
                                 activeColor: Colors.deepPurple,
                                 inactiveColor: Colors.white24,
-                                onChanged: (v) => controller.seekTo(Duration(milliseconds: v.round())),
+                                // Solo actualiza el número en pantalla mientras se
+                                // arrastra: recién busca la posición real al
+                                // soltar, para no trabar el video con un seekTo
+                                // en cada píxel de movimiento del dedo.
+                                onChanged: (v) => setState(() => _scrubPreviewMs = v),
+                                onChangeEnd: (v) {
+                                  controller.seekTo(Duration(milliseconds: v.round()));
+                                  setState(() => _scrubPreviewMs = null);
+                                },
                               ),
                             ),
                           ),

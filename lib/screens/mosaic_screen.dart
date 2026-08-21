@@ -286,13 +286,21 @@ class _MosaicScreenState extends State<MosaicScreen> {
     try {
       final dir = Directory(parentPath(widget.videoPath));
       final base = folderName(widget.videoPath).replaceAll(RegExp(r'\.[^.]+$'), '');
-      var target = File('${dir.path}/${base}_mosaico.jpg');
+      var target = File('${dir.path}/${base}_mosaico.png');
       var counter = 1;
       while (await target.exists()) {
-        target = File('${dir.path}/${base}_mosaico_$counter.jpg');
+        target = File('${dir.path}/${base}_mosaico_$counter.png');
         counter++;
       }
       await target.writeAsBytes(bytes);
+      try {
+        final videoStat = await File(widget.videoPath).stat();
+        await target.setLastModified(videoStat.modified);
+      } catch (_) {
+        // Si por algún motivo no se puede leer/ajustar la fecha, no es
+        // grave: el mosaico igual queda guardado, solo puede no ordenarse
+        // exactamente al lado del video.
+      }
       if (!mounted) return;
       setState(() => _savedPath = target.path);
       ScaffoldMessenger.of(context).showSnackBar(

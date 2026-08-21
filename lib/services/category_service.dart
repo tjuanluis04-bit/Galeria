@@ -34,7 +34,7 @@ class CategoryService {
     await p.setString('folderCategories', jsonEncode(_data));
   }
 
-  List<String> get categoryNames => _data.keys.toList()..sort();
+  List<String> get categoryNames => _data.keys.toList();
 
   List<String> foldersIn(String category) => List.unmodifiable(_data[category] ?? const []);
 
@@ -46,6 +46,33 @@ class CategoryService {
     final trimmed = name.trim();
     if (trimmed.isEmpty) return;
     _data.putIfAbsent(trimmed, () => []);
+    await _save();
+  }
+
+  Future<void> renameCategory(String oldName, String newName) async {
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty || trimmed == oldName || !_data.containsKey(oldName)) return;
+    final reordered = <String, List<String>>{};
+    for (final entry in _data.entries) {
+      reordered[entry.key == oldName ? trimmed : entry.key] = entry.value;
+    }
+    _data = reordered;
+    await _save();
+  }
+
+  /// Aplica un nuevo orden a las categorías (para "arrastrar y soltar" en la
+  /// pantalla de editarlas). Los nombres que no vengan en la lista se dejan
+  /// al final, por si acaso.
+  Future<void> reorderCategories(List<String> newOrder) async {
+    final reordered = <String, List<String>>{};
+    for (final name in newOrder) {
+      final list = _data[name];
+      if (list != null) reordered[name] = list;
+    }
+    for (final entry in _data.entries) {
+      reordered.putIfAbsent(entry.key, () => entry.value);
+    }
+    _data = reordered;
     await _save();
   }
 

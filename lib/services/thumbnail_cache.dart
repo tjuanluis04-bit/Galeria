@@ -68,8 +68,15 @@ class ThumbnailCache {
   String? peekThumbnail(String videoPath) => _resolvedThumbs[videoPath];
 
   Future<Directory> _dir() async {
-    _cacheDir ??= await getTemporaryDirectory();
-    return _cacheDir!;
+    if (_cacheDir != null) return _cacheDir!;
+    // getApplicationSupportDirectory() es privada de la app y NO se borra
+    // sola por el sistema cuando falta espacio (a diferencia de la carpeta
+    // "temporal"), así que las miniaturas quedan guardadas de verdad entre
+    // una apertura de la app y la siguiente.
+    final dir = Directory('${(await getApplicationSupportDirectory()).path}/thumbs');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    _cacheDir = dir;
+    return dir;
   }
 
   /// Devuelve (generando y cacheando si hace falta) la ruta a un archivo de

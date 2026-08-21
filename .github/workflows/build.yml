@@ -32,6 +32,17 @@ jobs:
       - name: Aplicar AndroidManifest personalizado (permisos de almacenamiento)
         run: cp android_overrides/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
 
+      - name: Aplicar ícono de la app personalizado
+        run: |
+          cp -r android_overrides/icons/mipmap-mdpi/. android/app/src/main/res/mipmap-mdpi/
+          cp -r android_overrides/icons/mipmap-hdpi/. android/app/src/main/res/mipmap-hdpi/
+          cp -r android_overrides/icons/mipmap-xhdpi/. android/app/src/main/res/mipmap-xhdpi/
+          cp -r android_overrides/icons/mipmap-xxhdpi/. android/app/src/main/res/mipmap-xxhdpi/
+          cp -r android_overrides/icons/mipmap-xxxhdpi/. android/app/src/main/res/mipmap-xxxhdpi/
+          mkdir -p android/app/src/main/res/mipmap-anydpi-v26
+          cp -r android_overrides/icons/mipmap-anydpi-v26/. android/app/src/main/res/mipmap-anydpi-v26/
+          echo "Íconos aplicados."
+
       - name: Forzar compileSdk/targetSdk 36 y minSdk 24
         run: |
           if [ -f "android/app/build.gradle" ]; then
