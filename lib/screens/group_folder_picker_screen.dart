@@ -17,7 +17,12 @@ class GroupFolderPickerScreen extends StatefulWidget {
 
 class _GroupFolderPickerScreenState extends State<GroupFolderPickerScreen> {
   late Set<String> _selected;
-  List<StorageRoot> _roots = [];
+  // Arranca con el almacenamiento interno ya cargado, sin esperar nada
+  // asíncrono: así la pantalla nunca se ve en blanco mientras se detecta
+  // si hay tarjeta SD (eso llega un instante después, si corresponde).
+  List<StorageRoot> _roots = const [
+    StorageRoot(label: 'Almacenamiento interno', path: rootStoragePath),
+  ];
   String? _current;
   List<Directory> _folders = [];
   bool _loading = true;
@@ -31,8 +36,20 @@ class _GroupFolderPickerScreenState extends State<GroupFolderPickerScreen> {
   }
 
   Future<void> _init() async {
-    _roots = await StorageRoots.detect();
-    if (mounted) setState(() {});
+    try {
+      // Límite de tiempo por las dudas: en algún dispositivo la detección de
+      // la tarjeta SD podría demorarse más de la cuenta; así nunca se queda
+      // esperando para siempre.
+      final detected = await StorageRoots.detect().timeout(
+        const Duration(seconds: 4),
+        onTimeout: () => _roots,
+      );
+      if (!mounted) return;
+      setState(() => _roots = detected);
+    } catch (_) {
+      // Si algo falla, se queda con el almacenamiento interno que ya se
+      // mostraba desde el principio.
+    }
   }
 
   Future<void> _open(String path) async {
@@ -117,6 +134,9 @@ class _GroupFolderPickerScreenState extends State<GroupFolderPickerScreen> {
   }
 
   Widget _buildRoots() {
+    if (_roots.isEmpty) {
+      return const Center(child: Text('No se encontró almacenamiento accesible.'));
+    }
     return ListView(
       children: [
         for (final root in _roots)

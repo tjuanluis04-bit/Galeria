@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 import '../main.dart' show rootStoragePath;
@@ -31,10 +32,27 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   bool _pagingEnabled = true;
   bool _slideshowActive = false;
   Timer? _slideshowTimer;
+  bool _landscapeForced = false;
 
   void setPagingEnabled(bool value) {
     if (value == _pagingEnabled) return;
     setState(() => _pagingEnabled = value);
+  }
+
+  /// Fuerza la pantalla a horizontal para ver el video más grande, sin
+  /// depender de que el celular tenga la rotación automática activada (la
+  /// mayoría de la gente la tiene desactivada). Se mantiene mientras
+  /// deslizás entre videos y se restablece al salir del visor.
+  void toggleLandscape() {
+    setState(() => _landscapeForced = !_landscapeForced);
+    if (_landscapeForced) {
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    } else {
+      SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+    }
   }
 
   void _toggleSlideshow() {
@@ -103,6 +121,9 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   void dispose() {
     _pageController.dispose();
     _slideshowTimer?.cancel();
+    if (_landscapeForced) {
+      SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+    }
     // Por si algún video de acá adentro cambió el brillo de la app, se
     // restaura el brillo normal del sistema al salir del visor.
     try {
@@ -972,6 +993,15 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
                 _compactIcon(_looping ? Icons.repeat_on : Icons.repeat, 'Repetir este video', _toggleLoop,
                     color: _looping ? Colors.deepPurpleAccent : Colors.white),
                 _compactIcon(Icons.aspect_ratio, 'Ajuste de imagen: $_fitLabel', _cycleFit),
+                _compactIcon(
+                  Icons.screen_rotation,
+                  'Ver en horizontal',
+                  () => context.findAncestorStateOfType<_MediaViewerScreenState>()?.toggleLandscape(),
+                  color: (context.findAncestorStateOfType<_MediaViewerScreenState>()?._landscapeForced ??
+                          false)
+                      ? Colors.deepPurpleAccent
+                      : Colors.white,
+                ),
                 PopupMenuButton<double>(
                   icon: const Icon(Icons.speed, color: Colors.white, size: 22),
                   tooltip: 'Velocidad de reproducción',
