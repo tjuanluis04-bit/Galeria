@@ -10,6 +10,7 @@ import '../services/file_ops.dart';
 import '../services/settings_service.dart';
 import '../widgets/move_picker_sheet.dart';
 import 'mosaic_screen.dart';
+import 'highlight_screen.dart';
 import 'social_preview_screen.dart';
 
 /// Visor a pantalla completa para fotos y videos, con deslizamiento para
@@ -287,6 +288,15 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                 onPressed: () => Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => SocialPreviewScreen(file: current)),
+                ),
+              ),
+            if (isVideoFile(current.path))
+              IconButton(
+                icon: const Icon(Icons.movie_creation_outlined),
+                tooltip: 'Generar highlight reel',
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => HighlightScreen(videoPath: current.path)),
                 ),
               ),
             if (isVideoFile(current.path))

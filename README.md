@@ -80,7 +80,31 @@ con permisos especiales de sistema que no están disponibles para apps de
 terceros. El resto del almacenamiento (DCIM, Pictures, Download, carpetas
 propias, tarjeta SD, etc.) funciona con normalidad.
 
-## Cómo compilar el APK con GitHub Actions
+## Highlight reel (video resumen)
+
+Genera un video nuevo (de verdad, no una imagen) uniendo varias escenas
+cortas repartidas a lo largo del video original. Se accede desde el ícono
+🎬 en el visor de video, a la izquierda del ícono de mosaico.
+
+A diferencia de todo lo demás en la app, esto usa código nativo de Android
+(`MediaExtractor`/`MediaMuxer`, las clases que Android trae de fábrica para
+cortar/unir video sin volver a codificarlo) en vez de un paquete de Flutter.
+Se decidió así después de que `ffmpeg_kit_flutter` — la alternativa
+"estándar" para esto — resultó estar retirada y sin poder instalarse. Al no
+depender de ninguna librería externa, no debería traer los problemas de
+compilación que tuvimos con otros paquetes en este proyecto.
+
+**Es la primera vez en este proyecto que se toca código nativo Kotlin propio
+(`android_overrides/MainActivity.kt`)**, así que a diferencia del resto de
+la app, esta función concreta no viene ya probada por el uso repetido a lo
+largo de la conversación. Si al generar un highlight aparece un error,
+compartilo tal cual aparece en pantalla para poder ajustarlo.
+
+Limitación esperada (no es un error): como no se recodifica el video, cada
+escena empieza en el fotograma clave más cercano al tiempo pedido, no en el
+milisegundo exacto — la diferencia es de una fracción de segundo.
+
+
 
 1. Crea un repositorio nuevo en GitHub (puede ser privado).
 2. Sube TODO el contenido de esta carpeta (`galeria_app/`) a la raíz de ese

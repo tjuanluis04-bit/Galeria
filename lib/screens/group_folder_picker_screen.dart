@@ -120,15 +120,23 @@ class _GroupFolderPickerScreenState extends State<GroupFolderPickerScreen> {
               : IconButton(icon: const Icon(Icons.arrow_back), onPressed: _goBack),
         ),
         body: _current == null ? _buildRoots() : _buildFolderList(),
-        persistentFooterButtons: [
-          Text('${_selected.length} seleccionada(s)'),
-          const Spacer(),
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, _selected),
-            child: const Text('Guardar'),
+        bottomNavigationBar: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Row(
+              children: [
+                Text('${_selected.length} seleccionada(s)'),
+                const Spacer(),
+                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, _selected),
+                  child: const Text('Guardar'),
+                ),
+              ],
+            ),
           ),
-        ],
+        ),
       ),
     );
   }

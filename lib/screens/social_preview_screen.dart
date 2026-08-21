@@ -9,7 +9,8 @@ class _SocialFormat {
   final String name;
   final double ratioW;
   final double ratioH;
-  const _SocialFormat(this.platform, this.name, this.ratioW, this.ratioH);
+  final bool circular;
+  const _SocialFormat(this.platform, this.name, this.ratioW, this.ratioH, {this.circular = false});
 
   double get ratio => ratioW / ratioH;
   String get label => '$platform — $name';
@@ -19,12 +20,20 @@ const _formats = <_SocialFormat>[
   _SocialFormat('Instagram', 'Feed cuadrado', 1, 1),
   _SocialFormat('Instagram', 'Feed vertical', 4, 5),
   _SocialFormat('Instagram', 'Historia / Reel', 9, 16),
+  _SocialFormat('Instagram', 'Foto de perfil', 1, 1, circular: true),
   _SocialFormat('WhatsApp', 'Estado', 9, 16),
+  _SocialFormat('WhatsApp', 'Foto de perfil', 1, 1, circular: true),
   _SocialFormat('TikTok', 'Video', 9, 16),
-  _SocialFormat('Facebook', 'Publicación', 1.91, 1),
+  _SocialFormat('TikTok', 'Foto de perfil', 1, 1, circular: true),
+  _SocialFormat('Facebook', 'Publicación cuadrada', 1, 1),
+  _SocialFormat('Facebook', 'Publicación rectangular', 1.91, 1),
+  _SocialFormat('Facebook', 'Foto de perfil', 1, 1, circular: true),
   _SocialFormat('X (Twitter)', 'Publicación', 16, 9),
+  _SocialFormat('X (Twitter)', 'Foto de perfil', 1, 1, circular: true),
   _SocialFormat('YouTube', 'Miniatura', 16, 9),
+  _SocialFormat('YouTube', 'Foto de perfil', 1, 1, circular: true),
   _SocialFormat('LinkedIn', 'Publicación', 1.91, 1),
+  _SocialFormat('LinkedIn', 'Foto de perfil', 1, 1, circular: true),
 ];
 
 /// Muestra cómo quedaría una foto recortada a los tamaños/proporciones más
@@ -79,7 +88,13 @@ class _SocialPreviewScreenState extends State<SocialPreviewScreen> {
 
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, outW, outH));
-      canvas.drawImageRect(img, srcRect, Rect.fromLTWH(0, 0, outW, outH), Paint());
+      final dstRect = Rect.fromLTWH(0, 0, outW, outH);
+      if (_format.circular) {
+        // Recorta en círculo: afuera queda transparente (por eso se guarda
+        // como PNG, que sí admite transparencia).
+        canvas.clipPath(Path()..addOval(dstRect));
+      }
+      canvas.drawImageRect(img, srcRect, dstRect, Paint());
       final picture = recorder.endRecording();
       final outImage = await picture.toImage(outW.round(), outH.round());
       final outBytes = await outImage.toByteData(format: ui.ImageByteFormat.png);
@@ -124,12 +139,19 @@ class _SocialPreviewScreenState extends State<SocialPreviewScreen> {
               padding: const EdgeInsets.all(16),
               child: AspectRatio(
                 aspectRatio: _format.ratio,
-                child: ClipRect(
-                  child: FittedBox(
-                    fit: BoxFit.cover,
-                    child: Image.file(widget.file),
-                  ),
-                ),
+                child: _format.circular
+                    ? ClipOval(
+                        child: FittedBox(
+                          fit: BoxFit.cover,
+                          child: Image.file(widget.file),
+                        ),
+                      )
+                    : ClipRect(
+                        child: FittedBox(
+                          fit: BoxFit.cover,
+                          child: Image.file(widget.file),
+                        ),
+                      ),
               ),
             ),
           ),

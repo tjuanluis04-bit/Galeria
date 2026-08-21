@@ -1109,7 +1109,6 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
               ),
             ),
           ActionChip(
-            avatar: const Icon(Icons.add, size: 16),
             label: const Text('+'),
             onPressed: _createGroup,
           ),

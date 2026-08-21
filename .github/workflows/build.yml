@@ -32,6 +32,13 @@ jobs:
       - name: Aplicar AndroidManifest personalizado (permisos de almacenamiento)
         run: cp android_overrides/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
 
+      - name: Aplicar MainActivity personalizado (highlight reel con MediaMuxer)
+        run: |
+          mkdir -p android/app/src/main/kotlin/com/galeria/app/galeria_app
+          cp android_overrides/MainActivity.kt android/app/src/main/kotlin/com/galeria/app/galeria_app/MainActivity.kt
+          echo "--- MainActivity.kt aplicado ---"
+          find android/app/src/main/kotlin -name "MainActivity.kt"
+
       - name: Aplicar ícono de la app personalizado
         run: |
           cp -r android_overrides/icons/mipmap-mdpi/. android/app/src/main/res/mipmap-mdpi/

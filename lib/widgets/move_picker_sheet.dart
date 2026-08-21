@@ -160,7 +160,6 @@ class _MovePickerContentState extends State<_MovePickerContent> {
               onLongPress: () => _manageOneCategory(c),
             ),
           ActionChip(
-            avatar: const Icon(Icons.add, size: 16),
             label: const Text('+'),
             onPressed: _createCategory,
           ),
