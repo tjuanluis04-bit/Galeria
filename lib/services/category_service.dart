@@ -87,6 +87,12 @@ class CategoryService {
     await _save();
   }
 
+  /// Reordena las carpetas DENTRO de una categoría (arrastrar y soltar).
+  Future<void> reorderFoldersInCategory(String category, List<String> newOrder) async {
+    _data[category] = newOrder;
+    await _save();
+  }
+
   Future<void> deleteCategory(String category) async {
     _data.remove(category);
     await _save();

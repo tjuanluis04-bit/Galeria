@@ -124,6 +124,8 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
       final validPaths = media.map((f) => f.path).toSet();
       _mediaTileKeys.removeWhere((k, _) => !validPaths.contains(k));
       _mediaStatCache.removeWhere((k, _) => !validPaths.contains(k));
+      final validFolderPaths = folders.map((d) => d.path).toSet();
+      _folderTileKeys.removeWhere((k, _) => !validFolderPaths.contains(k));
       setState(() {
         _folders = folders;
         _mediaFiles = media;
@@ -283,16 +285,29 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
   // GestureDetector.onLongPress para no competir por el gesto con el onTap de
   // cada miniatura ni con el onLongPress de las carpetas: un Listener nunca
   // "reclama" el gesto, solo observa, así que el resto de la UI sigue
-  // funcionando exactamente igual que antes.
+  // funcionando exactamente igual que antes. Funciona tanto sobre fotos/
+  // videos como sobre carpetas.
 
-  String? _filePathAt(Offset globalPosition) {
+  final Map<String, GlobalKey> _folderTileKeys = {};
+
+  /// Devuelve (ruta, esCarpeta) del elemento que está bajo esa posición, o
+  /// null si no hay ninguno ahí (por ejemplo, un espacio vacío).
+  (String, bool)? _tileAt(Offset globalPosition) {
     for (final entry in _mediaTileKeys.entries) {
       final ctx = entry.value.currentContext;
       if (ctx == null) continue;
       final box = ctx.findRenderObject() as RenderBox?;
       if (box == null || !box.attached) continue;
       final rect = box.localToGlobal(Offset.zero) & box.size;
-      if (rect.contains(globalPosition)) return entry.key;
+      if (rect.contains(globalPosition)) return (entry.key, false);
+    }
+    for (final entry in _folderTileKeys.entries) {
+      final ctx = entry.value.currentContext;
+      if (ctx == null) continue;
+      final box = ctx.findRenderObject() as RenderBox?;
+      if (box == null || !box.attached) continue;
+      final rect = box.localToGlobal(Offset.zero) & box.size;
+      if (rect.contains(globalPosition)) return (entry.key, true);
     }
     return null;
   }
@@ -394,23 +409,36 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
   }
 
   void _startDragSelect(Offset globalPosition) {
-    final path = _filePathAt(globalPosition);
-    if (path == null) return;
+    final hit = _tileAt(globalPosition);
+    if (hit == null) return;
+    final (path, isFolder) = hit;
     _dragSelectLastPath = path;
     HapticFeedback.mediumImpact();
     setState(() {
       _dragSelecting = true;
-      _selectedFiles.add(path);
+      if (isFolder) {
+        _selectedFolders.add(path);
+      } else {
+        _selectedFiles.add(path);
+      }
     });
   }
 
   void _updateDragSelect(Offset globalPosition) {
-    final path = _filePathAt(globalPosition);
-    if (path == null || path == _dragSelectLastPath) return;
+    final hit = _tileAt(globalPosition);
+    if (hit == null || hit.$1 == _dragSelectLastPath) return;
+    final (path, isFolder) = hit;
     _dragSelectLastPath = path;
-    if (!_selectedFiles.contains(path)) {
+    final already = isFolder ? _selectedFolders.contains(path) : _selectedFiles.contains(path);
+    if (!already) {
       HapticFeedback.selectionClick();
-      setState(() => _selectedFiles.add(path));
+      setState(() {
+        if (isFolder) {
+          _selectedFolders.add(path);
+        } else {
+          _selectedFiles.add(path);
+        }
+      });
     }
   }
 
@@ -1005,6 +1033,12 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
                   tooltip: 'Seleccionar todo',
                   onPressed: _selectAll,
                 ),
+                if (_selectedFolders.length == 1 && _selectedFiles.isEmpty)
+                  IconButton(
+                    icon: const Icon(Icons.drive_file_rename_outline),
+                    tooltip: 'Renombrar',
+                    onPressed: () => _renameFolder(Directory(_selectedFolders.first)),
+                  ),
                 if (_selectedFolders.isNotEmpty)
                   IconButton(
                     icon: const Icon(Icons.label_outline),
@@ -1034,9 +1068,13 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
                     tooltip: 'Categorizar esta carpeta',
                     onPressed: () => _showCategorizeDialog(Directory(widget.path)),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.more_vert),
-                    onPressed: () => _showFolderMenu(Directory(widget.path)),
+                  GestureDetector(
+                    onLongPress: () => _deleteFolder(Directory(widget.path)),
+                    child: IconButton(
+                      icon: const Icon(Icons.info_outline),
+                      tooltip: 'Información (mantené presionado para eliminar esta carpeta)',
+                      onPressed: () => _showFolderInfo(Directory(widget.path)),
+                    ),
                   ),
                 ],
                 IconButton(
@@ -1060,20 +1098,23 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
                   tooltip: 'Nueva carpeta',
                   child: const Icon(Icons.create_new_folder_outlined),
                 ),
-      body: Column(
-        children: [
-          if (_isRoot && !_selectionMode) _buildGroupPills(),
-          Expanded(
-            child: Listener(
-              key: _scrollAreaKey,
-              onPointerDown: _onPointerDown,
-              onPointerMove: _onPointerMove,
-              onPointerUp: _onPointerUp,
-              onPointerCancel: _onPointerCancel,
-              child: _buildBody(),
+      body: GestureDetector(
+        onHorizontalDragEnd: _isRoot ? _onGroupSwipe : null,
+        child: Column(
+          children: [
+            if (_isRoot && !_selectionMode) _buildGroupPills(),
+            Expanded(
+              child: Listener(
+                key: _scrollAreaKey,
+                onPointerDown: _onPointerDown,
+                onPointerMove: _onPointerMove,
+                onPointerUp: _onPointerUp,
+                onPointerCancel: _onPointerCancel,
+                child: _buildBody(),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1271,7 +1312,7 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
   }
 
   Widget _buildGroupView(String group) {
-    final paths = QuickAccessService.instance.foldersIn(group);
+    final paths = List<String>.from(QuickAccessService.instance.foldersIn(group));
     if (paths.isEmpty) {
       return Center(
         child: Padding(
@@ -1291,13 +1332,22 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
         ),
       );
     }
-    return ListView.builder(
+    return ReorderableListView.builder(
       itemCount: paths.length,
+      onReorder: (oldIndex, newIndex) async {
+        if (newIndex > oldIndex) newIndex--;
+        final item = paths.removeAt(oldIndex);
+        paths.insert(newIndex, item);
+        await QuickAccessService.instance.reorderFolders(group, paths);
+        if (mounted) setState(() {});
+      },
       itemBuilder: (ctx, i) {
         final path = paths[i];
         final exists = Directory(path).existsSync();
+        final onSd = !path.startsWith(rootStoragePath);
         return ListTile(
-          leading: Icon(Icons.folder, color: exists ? Colors.amber : Colors.grey),
+          key: ValueKey(path),
+          leading: Icon(Icons.folder, color: !exists ? Colors.grey : (onSd ? Colors.lightBlueAccent : Colors.amber)),
           title: Text(folderName(path)),
           subtitle: exists
               ? Text(path, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11))
@@ -1321,6 +1371,23 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
     );
   }
 
+  /// Desliza el dedo hacia los lados en cualquier parte de la pantalla para
+  /// pasar de una categoría de acceso rápido a la siguiente/anterior.
+  void _onGroupSwipe(DragEndDetails details) {
+    final v = details.primaryVelocity ?? 0;
+    if (v.abs() < 200) return;
+    final groups = ['Todas', ...QuickAccessService.instance.groupNames];
+    final idx = groups.indexOf(_selectedGroup);
+    if (idx == -1) return;
+    int nextIdx;
+    if (v < 0) {
+      nextIdx = (idx + 1).clamp(0, groups.length - 1); // deslizar a la izquierda: siguiente
+    } else {
+      nextIdx = (idx - 1).clamp(0, groups.length - 1); // deslizar a la derecha: anterior
+    }
+    if (nextIdx != idx) setState(() => _selectedGroup = groups[nextIdx]);
+  }
+
   Widget _buildBody() {
     if (_isRoot && _selectedGroup != 'Todas') {
       return _buildGroupView(_selectedGroup);
@@ -1342,6 +1409,7 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
     return RefreshIndicator(
       onRefresh: _load,
       child: CustomScrollView(
+        key: PageStorageKey('gallery_scroll_$_currentRoot'),
         controller: _scrollController,
         // Mientras se arrastra el dedo para seleccionar en lote, se bloquea
         // el scroll: si no, el gesto de deslizar hacia arriba/abajo termina
@@ -1359,12 +1427,15 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
                   final dir = _folders[i];
                   final selected = _selectedFolders.contains(dir.path);
                   final categorized = CategoryService.instance.categoriesOf(dir.path).isNotEmpty;
+                  final onSd = !dir.path.startsWith(rootStoragePath);
+                  final key = _folderTileKeys.putIfAbsent(dir.path, () => GlobalKey());
                   return ListTile(
+                    key: key,
                     selected: selected,
                     leading: Stack(
                       clipBehavior: Clip.none,
                       children: [
-                        const Icon(Icons.folder, color: Colors.amber),
+                        Icon(Icons.folder, color: onSd ? Colors.lightBlueAccent : Colors.amber),
                         Positioned(
                           right: -2,
                           top: -2,
@@ -1397,6 +1468,10 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
                       onPressed: () => _showFolderMenu(dir),
                     ),
                     onTap: () {
+                      if (_suppressNextTap) {
+                        _suppressNextTap = false;
+                        return;
+                      }
                       if (_selectionMode) {
                         _toggleSelectFolder(dir.path);
                         return;
@@ -1406,7 +1481,6 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
                         MaterialPageRoute(builder: (_) => GalleryScreen(path: dir.path)),
                       ).then((_) => _load());
                     },
-                    onLongPress: () => _toggleSelectFolder(dir.path),
                   );
                 },
                 childCount: _folders.length,

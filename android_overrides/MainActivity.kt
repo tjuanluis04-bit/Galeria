@@ -111,6 +111,7 @@ class MainActivity : FlutterActivity() {
         val buffer = ByteBuffer.allocate(4 * 1024 * 1024)
         val bufferInfo = MediaCodec.BufferInfo()
         var cumulativeOffsetUs = 0L
+        var wroteAnySample = false
 
         try {
             for ((startUs, endUs) in ranges) {
@@ -134,6 +135,7 @@ class MainActivity : FlutterActivity() {
                     bufferInfo.flags = videoExtractor.sampleFlags
                     bufferInfo.presentationTimeUs = cumulativeOffsetUs + (sampleTime - firstVideoTimeUs)
                     muxer.writeSampleData(muxerVideoTrack, buffer, bufferInfo)
+                    wroteAnySample = true
                     if (!videoExtractor.advance()) break
                 }
 
@@ -163,10 +165,35 @@ class MainActivity : FlutterActivity() {
                 cumulativeOffsetUs += segmentDurationUs
             }
         } finally {
-            muxer.stop()
-            muxer.release()
-            videoExtractor.release()
-            audioExtractor.release()
+            // Importante: stop()/release() se protegen cada uno por separado.
+            // Si el bloque de arriba ya falló con un error real, un error
+            // SECUNDARIO acá (por ejemplo si el muxer nunca llegó a recibir
+            // ningún fotograma) NO debe tapar el mensaje del error original,
+            // que es justo lo que pasaba antes ("Error during stop(), muxer
+            // would have stopped already").
+            try {
+                muxer.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                muxer.release()
+            } catch (_: Exception) {
+            }
+            try {
+                videoExtractor.release()
+            } catch (_: Exception) {
+            }
+            try {
+                audioExtractor.release()
+            } catch (_: Exception) {
+            }
+        }
+
+        if (!wroteAnySample) {
+            throw Exception(
+                "No se pudo extraer ningún fotograma de los tramos pedidos. " +
+                    "Puede que el video sea muy corto para la configuración elegida."
+            )
         }
     }
 }

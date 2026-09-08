@@ -7,33 +7,75 @@ import '../utils/file_utils.dart';
 class _SocialFormat {
   final String platform;
   final String name;
-  final double ratioW;
-  final double ratioH;
+  final int pxW;
+  final int pxH;
   final bool circular;
-  const _SocialFormat(this.platform, this.name, this.ratioW, this.ratioH, {this.circular = false});
+  const _SocialFormat(this.platform, this.name, this.pxW, this.pxH, {this.circular = false});
 
-  double get ratio => ratioW / ratioH;
+  double get ratio => pxW / pxH;
   String get label => '$platform — $name';
+  String get sizeLabel => '$pxW x $pxH px';
 }
 
+// Medidas orientativas basadas en las guías de tamaño más citadas de cada
+// red social. Cada plataforma cambia estos números de vez en cuando, así
+// que son para tener una idea realista del recorte, no un valor oficial
+// exacto y permanente. Solo se incluye "Portada"/"Reels" en las redes que
+// realmente tienen ese formato.
 const _formats = <_SocialFormat>[
-  _SocialFormat('Instagram', 'Feed cuadrado', 1, 1),
-  _SocialFormat('Instagram', 'Feed vertical', 4, 5),
-  _SocialFormat('Instagram', 'Historia / Reel', 9, 16),
-  _SocialFormat('Instagram', 'Foto de perfil', 1, 1, circular: true),
-  _SocialFormat('WhatsApp', 'Estado', 9, 16),
-  _SocialFormat('WhatsApp', 'Foto de perfil', 1, 1, circular: true),
-  _SocialFormat('TikTok', 'Video', 9, 16),
-  _SocialFormat('TikTok', 'Foto de perfil', 1, 1, circular: true),
-  _SocialFormat('Facebook', 'Publicación cuadrada', 1, 1),
-  _SocialFormat('Facebook', 'Publicación rectangular', 1.91, 1),
-  _SocialFormat('Facebook', 'Foto de perfil', 1, 1, circular: true),
-  _SocialFormat('X (Twitter)', 'Publicación', 16, 9),
-  _SocialFormat('X (Twitter)', 'Foto de perfil', 1, 1, circular: true),
-  _SocialFormat('YouTube', 'Miniatura', 16, 9),
-  _SocialFormat('YouTube', 'Foto de perfil', 1, 1, circular: true),
-  _SocialFormat('LinkedIn', 'Publicación', 1.91, 1),
-  _SocialFormat('LinkedIn', 'Foto de perfil', 1, 1, circular: true),
+  // Instagram
+  _SocialFormat('Instagram', 'Foto de perfil', 320, 320, circular: true),
+  _SocialFormat('Instagram', 'Post cuadrado', 1080, 1080),
+  _SocialFormat('Instagram', 'Post horizontal', 1080, 566),
+  _SocialFormat('Instagram', 'Post vertical', 1080, 1350),
+  _SocialFormat('Instagram', 'Historia / Reel', 1080, 1920),
+
+  // Facebook
+  _SocialFormat('Facebook', 'Foto de perfil', 170, 170, circular: true),
+  _SocialFormat('Facebook', 'Portada', 820, 312),
+  _SocialFormat('Facebook', 'Post cuadrado', 1200, 1200),
+  _SocialFormat('Facebook', 'Post horizontal', 1200, 630),
+  _SocialFormat('Facebook', 'Post vertical', 1080, 1350),
+  _SocialFormat('Facebook', 'Reel', 1080, 1920),
+
+  // WhatsApp
+  _SocialFormat('WhatsApp', 'Foto de perfil', 500, 500, circular: true),
+  _SocialFormat('WhatsApp', 'Estado', 1080, 1920),
+
+  // TikTok
+  _SocialFormat('TikTok', 'Foto de perfil', 200, 200, circular: true),
+  _SocialFormat('TikTok', 'Video', 1080, 1920),
+
+  // Telegram
+  _SocialFormat('Telegram', 'Foto de perfil', 512, 512, circular: true),
+  _SocialFormat('Telegram', 'Foto en canal/publicación', 1280, 1280),
+
+  // X (Twitter)
+  _SocialFormat('X (Twitter)', 'Foto de perfil', 400, 400, circular: true),
+  _SocialFormat('X (Twitter)', 'Portada', 1500, 500),
+  _SocialFormat('X (Twitter)', 'Post cuadrado', 1200, 1200),
+  _SocialFormat('X (Twitter)', 'Post horizontal', 1600, 900),
+
+  // YouTube
+  _SocialFormat('YouTube', 'Foto de perfil', 800, 800, circular: true),
+  _SocialFormat('YouTube', 'Portada del canal', 2560, 1440),
+  _SocialFormat('YouTube', 'Miniatura', 1280, 720),
+  _SocialFormat('YouTube', 'Shorts (Reels)', 1080, 1920),
+
+  // LinkedIn
+  _SocialFormat('LinkedIn', 'Foto de perfil', 400, 400, circular: true),
+  _SocialFormat('LinkedIn', 'Portada', 1584, 396),
+  _SocialFormat('LinkedIn', 'Post cuadrado', 1200, 1200),
+  _SocialFormat('LinkedIn', 'Post horizontal', 1200, 627),
+];
+
+const _maskColors = <Color>[
+  Colors.black,
+  Colors.white,
+  Colors.red,
+  Colors.green,
+  Colors.blue,
+  Colors.yellow,
 ];
 
 /// Muestra cómo quedaría una foto recortada a los tamaños/proporciones más
@@ -51,6 +93,7 @@ class _SocialPreviewScreenState extends State<SocialPreviewScreen> {
   int _selected = 0;
   bool _saving = false;
   String? _savedPath;
+  Color _maskColor = Colors.black;
 
   _SocialFormat get _format => _formats[_selected];
 
@@ -76,15 +119,8 @@ class _SocialPreviewScreenState extends State<SocialPreviewScreen> {
         srcRect = Rect.fromLTWH(0, (img.height - h) / 2, img.width.toDouble(), h);
       }
 
-      const maxDim = 1080.0;
-      double outW, outH;
-      if (targetRatio >= 1) {
-        outW = maxDim;
-        outH = maxDim / targetRatio;
-      } else {
-        outH = maxDim;
-        outW = maxDim * targetRatio;
-      }
+      final outW = _format.pxW.toDouble();
+      final outH = _format.pxH.toDouble();
 
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, outW, outH));
@@ -128,13 +164,14 @@ class _SocialPreviewScreenState extends State<SocialPreviewScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final maskIsLight = _maskColor.computeLuminance() > 0.5;
     return Scaffold(
       appBar: AppBar(title: const Text('Preview para redes sociales')),
       body: Column(
         children: [
           Expanded(
             child: Container(
-              color: Colors.black,
+              color: _maskColor,
               alignment: Alignment.center,
               padding: const EdgeInsets.all(16),
               child: AspectRatio(
@@ -156,11 +193,20 @@ class _SocialPreviewScreenState extends State<SocialPreviewScreen> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Text(
-              _format.label,
-              style: Theme.of(context).textTheme.titleMedium,
-              textAlign: TextAlign.center,
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            child: Column(
+              children: [
+                Text(
+                  _format.label,
+                  style: Theme.of(context).textTheme.titleMedium,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  _format.sizeLabel,
+                  style: TextStyle(color: Colors.grey[400], fontSize: 13),
+                ),
+              ],
             ),
           ),
           SizedBox(
@@ -184,6 +230,34 @@ class _SocialPreviewScreenState extends State<SocialPreviewScreen> {
                 );
               },
             ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text('Color de fondo: ', style: TextStyle(color: Colors.grey[400], fontSize: 12)),
+              for (final c in _maskColors)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: GestureDetector(
+                    onTap: () => setState(() => _maskColor = c),
+                    child: Container(
+                      width: 26,
+                      height: 26,
+                      decoration: BoxDecoration(
+                        color: c,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: _maskColor == c
+                              ? Colors.deepPurpleAccent
+                              : (maskIsLight ? Colors.black26 : Colors.white24),
+                          width: _maskColor == c ? 3 : 1,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
           Padding(
             padding: const EdgeInsets.all(12),

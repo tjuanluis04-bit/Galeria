@@ -89,6 +89,12 @@ class QuickAccessService {
     await _save();
   }
 
+  /// Reordena las carpetas DENTRO de un grupo (arrastrar y soltar).
+  Future<void> reorderFolders(String group, List<String> newOrder) async {
+    _data[group] = newOrder;
+    await _save();
+  }
+
   /// Si se renombra o borra una carpeta desde la galería, hay que reflejarlo
   /// también acá para que el acceso rápido no quede apuntando a un lugar
   /// que ya no existe.

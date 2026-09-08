@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
@@ -271,14 +272,18 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
           title: Text('${_index + 1} / ${_files.length}', style: const TextStyle(fontSize: 14)),
           actions: [
             if (!isVideoFile(current.path))
-              GestureDetector(
-                onLongPress: _pickSlideshowSpeed,
-                child: IconButton(
-                  icon: Icon(_slideshowActive ? Icons.pause_circle_outline : Icons.slideshow),
-                  tooltip: _slideshowActive
-                      ? 'Detener presentación'
-                      : 'Presentación automática (mantené presionado para elegir velocidad)',
-                  onPressed: _toggleSlideshow,
+              Tooltip(
+                message: _slideshowActive
+                    ? 'Detener presentación'
+                    : 'Presentación automática (mantené presionado para elegir velocidad)',
+                child: InkResponse(
+                  onTap: _toggleSlideshow,
+                  onLongPress: _pickSlideshowSpeed,
+                  radius: 24,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Icon(_slideshowActive ? Icons.pause_circle_outline : Icons.slideshow),
+                  ),
                 ),
               ),
             if (!isVideoFile(current.path))
@@ -417,7 +422,10 @@ class _InlineImagePageState extends State<_InlineImagePage> {
 
   void _onZoomChanged() {
     final zoomed = _zoomController.value.getMaxScaleOnAxis() > 1.01;
-    if (zoomed != _isZoomed) setState(() => _isZoomed = zoomed);
+    if (zoomed != _isZoomed) {
+      setState(() => _isZoomed = zoomed);
+      context.findAncestorStateOfType<_MediaViewerScreenState>()?.setPagingEnabled(!zoomed);
+    }
   }
 
   void _resetZoom() => _zoomController.value = Matrix4.identity();
@@ -460,8 +468,40 @@ class _InlineImagePageState extends State<_InlineImagePage> {
       ..scale(targetScale);
   }
 
+  Future<void> _showImageInfo() async {
+    int bytes = 0;
+    try {
+      bytes = (await widget.file.stat()).size;
+    } catch (_) {}
+    String dimensions = 'Desconocidas';
+    try {
+      final data = await widget.file.readAsBytes();
+      final codec = await ui.instantiateImageCodec(data);
+      final frame = await codec.getNextFrame();
+      dimensions = '${frame.image.width} x ${frame.image.height} px';
+    } catch (_) {}
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(folderName(widget.file.path)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Tamaño: ${formatBytes(bytes)}'),
+            const SizedBox(height: 8),
+            Text('Medidas: $dimensions'),
+          ],
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar'))],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isPng = widget.file.path.toLowerCase().endsWith('.png');
     return Stack(
       children: [
         GestureDetector(
@@ -473,7 +513,23 @@ class _InlineImagePageState extends State<_InlineImagePage> {
             maxScale: 6.0,
             onInteractionStart: _onInteractionStart,
             onInteractionEnd: _onInteractionEnd,
-            child: Center(child: Image.file(widget.file)),
+            child: Center(
+              child: isPng
+                  ? CustomPaint(
+                      painter: _CheckerboardPainter(),
+                      child: Image.file(widget.file),
+                    )
+                  : Image.file(widget.file),
+            ),
+          ),
+        ),
+        Positioned(
+          top: 8,
+          right: 8,
+          child: IconButton(
+            icon: const Icon(Icons.info_outline, color: Colors.white),
+            tooltip: 'Información',
+            onPressed: _showImageInfo,
           ),
         ),
         // Zonas laterales: un toque pasa a la foto/video siguiente o anterior.
@@ -517,6 +573,33 @@ class _InlineImagePageState extends State<_InlineImagePage> {
   }
 }
 
+/// Fondo tipo "tablero de ajedrez" clásico de los editores de imagen, para
+/// poder ubicar los bordes de una foto PNG con transparencia.
+class _CheckerboardPainter extends CustomPainter {
+  static const double _tile = 16;
+  static const Color _light = Color(0xFFBDBDBD);
+  static const Color _dark = Color(0xFF8A8A8A);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paintLight = Paint()..color = _light;
+    final paintDark = Paint()..color = _dark;
+    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), paintLight);
+    for (double y = 0; y < size.height; y += _tile) {
+      for (double x = 0; x < size.width; x += _tile) {
+        final col = (x / _tile).floor();
+        final row = (y / _tile).floor();
+        if ((col + row) % 2 == 0) {
+          canvas.drawRect(Rect.fromLTWH(x, y, _tile, _tile), paintDark);
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
 class _InlineVideoPage extends StatefulWidget {
   final File file;
   final bool active;
@@ -541,6 +624,9 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
   bool _showVolumePanel = false;
   bool _showBrightnessPanel = false;
   double? _scrubPreviewMs;
+  bool _fastForwarding = false;
+  bool _rewinding = false;
+  Timer? _rewindTimer;
 
   double? _seekBubbleSeconds; // si no es null, muestra el "+10s"/"-10s" a un lado
   bool _seekBubbleLeft = false;
@@ -572,7 +658,10 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
 
   void _onZoomChanged() {
     final zoomed = _zoomController.value.getMaxScaleOnAxis() > 1.01;
-    if (zoomed != _isZoomed) setState(() => _isZoomed = zoomed);
+    if (zoomed != _isZoomed) {
+      setState(() => _isZoomed = zoomed);
+      context.findAncestorStateOfType<_MediaViewerScreenState>()?.setPagingEnabled(!zoomed);
+    }
   }
 
   void _resetZoom() => _zoomController.value = Matrix4.identity();
@@ -662,6 +751,7 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
   @override
   void dispose() {
     _seekBubbleTimer?.cancel();
+    _rewindTimer?.cancel();
     _controller?.removeListener(_onTick);
     _controller?.dispose();
     _zoomController.removeListener(_onZoomChanged);
@@ -760,6 +850,44 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
     _seekBubbleTimer = Timer(const Duration(milliseconds: 500), () {
       if (mounted) setState(() => _seekBubbleSeconds = null);
     });
+  }
+
+  /// Mantener presionado el lado derecho: adelanta a 2x mientras se sostiene
+  /// el dedo, y vuelve a la velocidad normal al soltar.
+  void _startFastForward() {
+    final c = _controller;
+    if (c == null || _fastForwarding) return;
+    setState(() => _fastForwarding = true);
+    c.setPlaybackSpeed(2.0);
+  }
+
+  void _stopFastForward() {
+    final c = _controller;
+    if (c == null || !_fastForwarding) return;
+    setState(() => _fastForwarding = false);
+    c.setPlaybackSpeed(_speed);
+  }
+
+  /// Mantener presionado el lado izquierdo: como el reproductor no admite
+  /// reproducir "hacia atrás", se simula retrocediendo de a saltos chicos
+  /// varias veces por segundo mientras se sostiene el dedo.
+  void _startRewind() {
+    final c = _controller;
+    if (c == null || _rewinding) return;
+    setState(() => _rewinding = true);
+    _rewindTimer?.cancel();
+    _rewindTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      final ctrl = _controller;
+      if (ctrl == null) return;
+      final target = ctrl.value.position - const Duration(milliseconds: 400);
+      ctrl.seekTo(target < Duration.zero ? Duration.zero : target);
+    });
+  }
+
+  void _stopRewind() {
+    _rewindTimer?.cancel();
+    _rewindTimer = null;
+    if (_rewinding) setState(() => _rewinding = false);
   }
 
   String get _sizeLabel {
@@ -927,6 +1055,9 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
             behavior: HitTestBehavior.translucent,
             onTap: _isZoomed ? null : () => _goAdjacent(false),
             onDoubleTap: () => _seekBy(const Duration(seconds: -10), fromLeft: true),
+            onLongPressStart: (_) => _startRewind(),
+            onLongPressEnd: (_) => _stopRewind(),
+            onLongPressCancel: _stopRewind,
           ),
         ),
         Positioned(
@@ -938,8 +1069,31 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
             behavior: HitTestBehavior.translucent,
             onTap: _isZoomed ? null : () => _goAdjacent(true),
             onDoubleTap: () => _seekBy(const Duration(seconds: 10), fromLeft: false),
+            onLongPressStart: (_) => _startFastForward(),
+            onLongPressEnd: (_) => _stopFastForward(),
+            onLongPressCancel: _stopFastForward,
           ),
         ),
+        if (_fastForwarding || _rewinding)
+          Positioned(
+            top: 0,
+            bottom: 0,
+            left: _rewinding ? 0 : null,
+            right: _fastForwarding ? 0 : null,
+            width: MediaQuery.of(context).size.width * 0.3,
+            child: Container(
+              color: Colors.black26,
+              alignment: Alignment.center,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(_rewinding ? Icons.fast_rewind : Icons.fast_forward, color: Colors.white),
+                  const SizedBox(width: 4),
+                  const Text('2x', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                ],
+              ),
+            ),
+          ),
         if (_seekBubbleSeconds != null)
           Positioned(
             left: _seekBubbleLeft ? 24 : null,

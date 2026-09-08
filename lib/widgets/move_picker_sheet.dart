@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import '../services/file_ops.dart';
 import '../services/category_service.dart';
+import '../services/folder_stats.dart';
 import '../utils/file_utils.dart';
 
 /// Abre el panel de "mover a" como una hoja que se desliza encima del
@@ -44,6 +45,8 @@ class _MovePickerContentState extends State<_MovePickerContent> {
   String _selectedCategory = 'Todas';
   final TextEditingController _searchController = TextEditingController();
   String _search = '';
+  List<Directory>? _searchResults;
+  bool _searching = false;
 
   @override
   void initState() {
@@ -88,6 +91,7 @@ class _MovePickerContentState extends State<_MovePickerContent> {
       _current = path;
       _selectedCategory = 'Todas';
       _search = '';
+      _searchResults = null;
       _searchController.clear();
     });
     _load();
@@ -329,8 +333,26 @@ class _MovePickerContentState extends State<_MovePickerContent> {
     if (mounted) setState(() {});
   }
 
+  Widget _contentDot(String path) {
+    return Positioned(
+      right: -2,
+      top: -2,
+      child: FutureBuilder<bool>(
+        future: FolderStatsService.instance.hasMediaRecursive(path),
+        builder: (ctx, snap) {
+          if (snap.data != true) return const SizedBox.shrink();
+          return Container(
+            width: 9,
+            height: 9,
+            decoration: const BoxDecoration(color: Colors.greenAccent, shape: BoxShape.circle),
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildCategoryFolderList() {
-    final paths = CategoryService.instance.foldersIn(_selectedCategory);
+    final paths = List<String>.from(CategoryService.instance.foldersIn(_selectedCategory));
     if (paths.isEmpty) {
       return const Center(
         child: Padding(
@@ -343,41 +365,113 @@ class _MovePickerContentState extends State<_MovePickerContent> {
         ),
       );
     }
-    return ListView.builder(
-      controller: widget.scrollController,
+    return ReorderableListView.builder(
       itemCount: paths.length,
+      onReorder: (oldIndex, newIndex) async {
+        if (newIndex > oldIndex) newIndex--;
+        final item = paths.removeAt(oldIndex);
+        paths.insert(newIndex, item);
+        await CategoryService.instance.reorderFoldersInCategory(_selectedCategory, paths);
+        if (mounted) setState(() {});
+      },
       itemBuilder: (ctx, i) {
         final path = paths[i];
         final exists = Directory(path).existsSync();
         return ListTile(
-          leading: Icon(Icons.folder, color: exists ? Colors.amber : Colors.grey),
+          key: ValueKey(path),
+          leading: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Icon(Icons.folder, color: exists ? Colors.amber : Colors.grey),
+              if (exists) _contentDot(path),
+            ],
+          ),
           title: Text(folderName(path)),
           subtitle: Text(path, maxLines: 1, overflow: TextOverflow.ellipsis),
           enabled: exists,
+          trailing: IconButton(
+            icon: const Icon(Icons.close, size: 18),
+            tooltip: 'Quitar de esta categoría',
+            onPressed: () async {
+              await CategoryService.instance.removeFolderFromCategory(path, _selectedCategory);
+              if (mounted) setState(() {});
+            },
+          ),
           onTap: exists ? () => Navigator.pop(context, path) : null,
         );
       },
     );
   }
 
+  Future<void> _runSearch(String query) async {
+    final trimmed = query.trim().toLowerCase();
+    if (trimmed.isEmpty) {
+      setState(() {
+        _searchResults = null;
+        _searching = false;
+      });
+      return;
+    }
+    setState(() => _searching = true);
+    final matches = <Directory>[];
+    try {
+      final stream = Directory(widget.startPath).list(recursive: true, followLinks: false);
+      await for (final entity in stream) {
+        if (entity is! Directory) continue;
+        if (folderName(entity.path).toLowerCase().contains(trimmed)) {
+          matches.add(entity);
+          if (matches.length >= 200) break; // límite de seguridad
+        }
+      }
+    } catch (_) {}
+    if (!mounted || _search != query) return;
+    matches.sort((a, b) => folderName(a.path).toLowerCase().compareTo(folderName(b.path).toLowerCase()));
+    setState(() {
+      _searchResults = matches;
+      _searching = false;
+    });
+  }
+
   Widget _buildNestedBrowser() {
-    if (_loading) return const Center(child: CircularProgressIndicator());
-    final query = _search.trim().toLowerCase();
-    final visible = query.isEmpty
-        ? _folders
-        : _folders.where((d) => folderName(d.path).toLowerCase().contains(query)).toList();
-    if (visible.isEmpty) {
-      return Center(
-        child: Text(query.isEmpty ? 'Sin subcarpetas aquí' : 'Sin resultados para "$_search"'),
+    if (_search.trim().isNotEmpty) {
+      if (_searching && _searchResults == null) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      final results = _searchResults ?? [];
+      if (results.isEmpty) {
+        return Center(child: Text('Sin resultados para "$_search"'));
+      }
+      return ListView.builder(
+        controller: widget.scrollController,
+        itemCount: results.length,
+        itemBuilder: (ctx, i) {
+          final dir = results[i];
+          return ListTile(
+            leading: Stack(
+              clipBehavior: Clip.none,
+              children: [const Icon(Icons.folder, color: Colors.amber), _contentDot(dir.path)],
+            ),
+            title: Text(folderName(dir.path)),
+            subtitle: Text(dir.path, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
+            onTap: () => _open(dir.path),
+          );
+        },
       );
+    }
+    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_folders.isEmpty) {
+      return const Center(child: Text('Sin subcarpetas aquí'));
     }
     return ListView.builder(
       controller: widget.scrollController,
-      itemCount: visible.length,
+      itemCount: _folders.length,
       itemBuilder: (ctx, i) {
-        final dir = visible[i];
+        final dir = _folders[i];
         return ListTile(
-          leading: const Icon(Icons.folder, color: Colors.amber),
+          leading: Stack(
+            clipBehavior: Clip.none,
+            children: [const Icon(Icons.folder, color: Colors.amber), _contentDot(dir.path)],
+          ),
           title: Text(folderName(dir.path)),
           onTap: () => _open(dir.path),
         );
@@ -438,13 +532,17 @@ class _MovePickerContentState extends State<_MovePickerContent> {
                           icon: const Icon(Icons.close, size: 18),
                           onPressed: () => setState(() {
                             _search = '';
+                            _searchResults = null;
                             _searchController.clear();
                           }),
                         ),
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(24)),
                   contentPadding: const EdgeInsets.symmetric(vertical: 0),
                 ),
-                onChanged: (v) => setState(() => _search = v),
+                onChanged: (v) {
+                  setState(() => _search = v);
+                  _runSearch(v);
+                },
               ),
             ),
           const Divider(height: 1),
