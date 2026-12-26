@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 import 'package:screen_brightness/screen_brightness.dart';
@@ -9,9 +10,12 @@ import '../main.dart' show rootStoragePath;
 import '../utils/file_utils.dart';
 import '../services/file_ops.dart';
 import '../services/settings_service.dart';
+import '../services/favorites_service.dart';
 import '../widgets/move_picker_sheet.dart';
 import 'mosaic_screen.dart';
 import 'highlight_screen.dart';
+import 'trim_screen.dart';
+import 'draw_screen.dart';
 import 'social_preview_screen.dart';
 
 /// Visor a pantalla completa para fotos y videos, con deslizamiento para
@@ -32,6 +36,28 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   late int _index;
   bool _changed = false;
   bool _pagingEnabled = true;
+  final Set<int> _pointers = {};
+  bool _multiTouch = false;
+
+  /// Al abrir una herramienta se pide pausar el video que está detrás.
+  final ValueNotifier<int> pauseRequests = ValueNotifier(0);
+
+  void _openTool(Widget screen) {
+    pauseRequests.value++;
+    Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
+  }
+
+  void _onGlobalPointer(PointerEvent e) {
+    if (e is PointerDownEvent) {
+      _pointers.add(e.pointer);
+    } else if (e is PointerUpEvent || e is PointerCancelEvent) {
+      _pointers.remove(e.pointer);
+    } else {
+      return;
+    }
+    final multi = _pointers.length >= 2;
+    if (multi != _multiTouch && mounted) setState(() => _multiTouch = multi);
+  }
   bool _slideshowActive = false;
   Timer? _slideshowTimer;
   bool _landscapeForced = false;
@@ -57,6 +83,75 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     }
   }
 
+  /// Renombra el archivo que se está viendo (conserva la extensión).
+  Future<void> renameCurrent() async {
+    if (_files.isEmpty) return;
+    final file = _files[_index];
+    final fullName = folderName(file.path);
+    final dot = fullName.lastIndexOf('.');
+    final base = dot > 0 ? fullName.substring(0, dot) : fullName;
+    final ext = dot > 0 ? fullName.substring(dot) : '';
+    final controller = TextEditingController(text: base);
+    String? error;
+    final newBase = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text('Renombrar'),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: InputDecoration(errorText: error, errorMaxLines: 4, suffixText: ext),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            if (error != null)
+              TextButton(
+                onPressed: () {
+                  controller.text = toSafeName(controller.text);
+                  setD(() => error = null);
+                },
+                child: const Text('Usar símbolos parecidos'),
+              ),
+            FilledButton(
+              onPressed: () {
+                final err = validateName(controller.text);
+                if (err != null) {
+                  setD(() => error = err);
+                  return;
+                }
+                Navigator.pop(ctx, controller.text.trim());
+              },
+              child: const Text('Guardar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (newBase == null || newBase == base || !mounted) return;
+    final newPath = '${parentPath(file.path)}/$newBase$ext';
+    if (await File(newPath).exists()) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Ya existe un archivo con ese nombre')));
+      }
+      return;
+    }
+    final result = await FileOps.renameFile(file.path, newPath);
+    if (!mounted) return;
+    if (result.success) {
+      await FavoritesService.instance.rename(file.path, newPath);
+      setState(() {
+        _changed = true;
+        if (_selected.remove(file.path)) _selected.add(newPath);
+        _files[_index] = File(newPath);
+      });
+    } else {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('No se pudo renombrar: ${result.error ?? ''}')));
+    }
+  }
+
   void _toggleSlideshow() {
     setState(() => _slideshowActive = !_slideshowActive);
     if (_slideshowActive) {
@@ -67,7 +162,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   }
 
   Future<void> _pickSlideshowSpeed() async {
-    final options = <double>[1.5, 2, 3, 5, 8, 10];
+    final options = <double>[0.5, 1, 1.5, 2, 3, 5, 8, 10];
     final chosen = await showDialog<double>(
       context: context,
       builder: (ctx) => SimpleDialog(
@@ -94,7 +189,20 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     _slideshowTimer?.cancel();
     if (!_slideshowActive || _files.isEmpty) return;
     final current = _files[_index.clamp(0, _files.length - 1)];
-    if (isVideoFile(current.path)) return;
+    if (isVideoFile(current.path)) {
+      // Durante la presentación se saltan los videos y se sigue con la
+      // próxima imagen (si ya no quedan más, se detiene).
+      if (_index < _files.length - 1) {
+        _slideshowTimer = Timer(const Duration(milliseconds: 120), () {
+          if (!mounted || !_slideshowActive) return;
+          _pageController.nextPage(
+              duration: const Duration(milliseconds: 150), curve: Curves.easeOut);
+        });
+      } else {
+        setState(() => _slideshowActive = false);
+      }
+      return;
+    }
     final seconds = SettingsService.instance.slideshowSeconds;
     _slideshowTimer = Timer(Duration(milliseconds: (seconds * 1000).round()), () {
       if (!mounted || !_slideshowActive) return;
@@ -117,10 +225,15 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     _files = List.of(widget.files);
     _index = widget.initialIndex;
     _pageController = PageController(initialPage: _index);
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_onGlobalPointer);
+    FavoritesService.instance.load().then((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_onGlobalPointer);
     _pageController.dispose();
     _slideshowTimer?.cancel();
     if (_landscapeForced) {
@@ -203,14 +316,22 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
         ? _files.where((f) => _selected.contains(f.path)).toList()
         : [_files[_index]];
 
+    var totalBytes = 0;
+    for (final f in targets) {
+      try {
+        totalBytes += await f.length();
+      } catch (_) {}
+    }
+    if (!mounted) return;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Confirmar'),
         content: Text(
-          targets.length == 1
-              ? '¿Eliminar "${folderName(targets.first.path)}"? No se puede deshacer.'
-              : '¿Eliminar ${targets.length} elementos seleccionados? No se puede deshacer.',
+          (targets.length == 1
+                  ? '¿Eliminar "${folderName(targets.first.path)}"? No se puede deshacer.'
+                  : '¿Eliminar ${targets.length} elementos seleccionados? No se puede deshacer.') +
+              '\n\nPeso: ${formatBytes(totalBytes)}',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
@@ -261,16 +382,72 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     final currentSelected = _selected.contains(current.path);
     return PopScope(
       canPop: false,
-      onPopInvokedWithResult: (didPop, result) {
+      onPopInvokedWithResult: (didPop, result) async {
         if (didPop) return;
+        if (_selected.isNotEmpty) {
+          final leave = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('¿Salir?'),
+              content: Text(
+                'Tenés ${_selected.length} elemento(s) seleccionados para mover o '
+                'borrar. Si salís, se pierde esa selección.',
+              ),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Quedarme')),
+                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Salir')),
+              ],
+            ),
+          );
+          if (leave != true) return;
+        }
+        if (!mounted) return;
         Navigator.pop(context, _changed);
       },
       child: Scaffold(
         backgroundColor: Colors.black,
-        appBar: AppBar(
+        appBar: PreferredSize(
+          preferredSize: const Size.fromHeight(kToolbarHeight),
+          child: IconButtonTheme(
+            data: IconButtonThemeData(
+              style: IconButton.styleFrom(
+                padding: EdgeInsets.zero,
+                minimumSize: const Size(40, 40),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+            child: AppBar(
+          leadingWidth: 40,
+          titleSpacing: 0,
           backgroundColor: Colors.black,
           title: Text('${_index + 1} / ${_files.length}', style: const TextStyle(fontSize: 14)),
           actions: [
+            IconButton(
+              icon: Icon(
+                FavoritesService.instance.isFavorite(current.path)
+                    ? Icons.favorite
+                    : Icons.favorite_border,
+                color: FavoritesService.instance.isFavorite(current.path) ? Colors.redAccent : null,
+              ),
+              tooltip: 'Favorito',
+              onPressed: () async {
+                await FavoritesService.instance.toggle(current.path);
+                _changed = true; // para que la grilla actualice el corazón al volver
+                if (mounted) setState(() {});
+              },
+            ),
+            if (!isVideoFile(current.path))
+              IconButton(
+                icon: const Icon(Icons.brush_outlined),
+                tooltip: 'Dibujar',
+                onPressed: () => _openTool(DrawScreen(file: current)),
+              ),
+            if (isVideoFile(current.path))
+              IconButton(
+                icon: const Icon(Icons.content_cut),
+                tooltip: 'Recortar video',
+                onPressed: () => _openTool(TrimScreen(videoPath: current.path)),
+              ),
             if (!isVideoFile(current.path))
               Tooltip(
                 message: _slideshowActive
@@ -281,7 +458,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                   onLongPress: _pickSlideshowSpeed,
                   radius: 24,
                   child: Padding(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.all(8),
                     child: Icon(_slideshowActive ? Icons.pause_circle_outline : Icons.slideshow),
                   ),
                 ),
@@ -299,19 +476,13 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
               IconButton(
                 icon: const Icon(Icons.movie_creation_outlined),
                 tooltip: 'Generar highlight reel',
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => HighlightScreen(videoPath: current.path)),
-                ),
+                onPressed: () => _openTool(HighlightScreen(videoPath: current.path)),
               ),
             if (isVideoFile(current.path))
               IconButton(
                 icon: const Icon(Icons.auto_awesome_mosaic),
                 tooltip: 'Crear mosaico del video',
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => MosaicScreen(videoPath: current.path)),
-                ),
+                onPressed: () => _openTool(MosaicScreen(videoPath: current.path)),
               ),
             IconButton(
               icon: const Icon(Icons.drive_file_move_outline),
@@ -329,14 +500,21 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
             ),
           ],
         ),
+          ),
+        ),
         body: Stack(
           children: [
             PageView.builder(
               controller: _pageController,
-              physics: _pagingEnabled ? const PageScrollPhysics() : const NeverScrollableScrollPhysics(),
+              physics: _pagingEnabled && !_multiTouch ? const PageScrollPhysics() : const NeverScrollableScrollPhysics(),
               itemCount: _files.length,
               onPageChanged: (i) {
-                setState(() => _index = i);
+                setState(() {
+                  _index = i;
+                  // Una página nueva siempre arranca sin zoom: si quedó
+                  // trabado en "false" por la anterior, se destraba.
+                  _pagingEnabled = true;
+                });
                 if (_slideshowActive) _scheduleSlideshowStep();
               },
               itemBuilder: (ctx, i) {
@@ -344,7 +522,7 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                 if (isVideoFile(file.path)) {
                   return _InlineVideoPage(file: file, active: i == _index);
                 }
-                return _InlineImagePage(file: file);
+                return _InlineImagePage(file: file, active: i == _index);
               },
             ),
             // Casilla circular de selección para mover varias fotos/videos
@@ -397,7 +575,8 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
 
 class _InlineImagePage extends StatefulWidget {
   final File file;
-  const _InlineImagePage({required this.file});
+  final bool active;
+  const _InlineImagePage({required this.file, required this.active});
 
   @override
   State<_InlineImagePage> createState() => _InlineImagePageState();
@@ -406,6 +585,19 @@ class _InlineImagePage extends StatefulWidget {
 class _InlineImagePageState extends State<_InlineImagePage> {
   final TransformationController _zoomController = TransformationController();
   bool _isZoomed = false;
+
+  @override
+  void didUpdateWidget(covariant _InlineImagePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Si esta página deja de ser la que se está viendo (se deslizó a otra),
+    // se restablece el zoom: así, si volvés a esta foto más tarde, no
+    // aparece todavía agrandada tal como la dejaste.
+    if (oldWidget.active && !widget.active && _isZoomed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _resetZoom();
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -430,14 +622,14 @@ class _InlineImagePageState extends State<_InlineImagePage> {
 
   void _resetZoom() => _zoomController.value = Matrix4.identity();
 
+  // Cambio instantáneo: mientras el PageView anima, ignora los toques, y por
+  // eso no se podía volver a tocar ni hacer zoom enseguida.
   void _goAdjacent(bool forward) {
     final page = context.findAncestorStateOfType<_MediaViewerScreenState>();
     if (page == null) return;
-    if (forward) {
-      page._pageController.nextPage(duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
-    } else {
-      page._pageController.previousPage(duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
-    }
+    final target = page._index + (forward ? 1 : -1);
+    if (target < 0 || target >= page._files.length) return;
+    page._pageController.jumpToPage(target);
   }
 
   // Mientras haya más de un dedo en pantalla (pellizco para zoom), se
@@ -450,7 +642,7 @@ class _InlineImagePageState extends State<_InlineImagePage> {
   }
 
   void _onInteractionEnd(ScaleEndDetails details) {
-    context.findAncestorStateOfType<_MediaViewerScreenState>()?.setPagingEnabled(true);
+    context.findAncestorStateOfType<_MediaViewerScreenState>()?.setPagingEnabled(!_isZoomed);
   }
 
   Offset _doubleTapPosition = Offset.zero;
@@ -515,21 +707,16 @@ class _InlineImagePageState extends State<_InlineImagePage> {
             onInteractionEnd: _onInteractionEnd,
             child: Center(
               child: isPng
-                  ? CustomPaint(
-                      painter: _CheckerboardPainter(),
+                  // Fondo simple parejo detrás de PNG con transparencia (para
+                  // poder ubicar sus bordes), sin intentar calzar el tamaño
+                  // exacto del contenedor pixel a pixel: eso era lo que
+                  // dejaba una línea fina de artefacto en el borde.
+                  ? ColoredBox(
+                      color: const Color(0xFF9E9E9E),
                       child: Image.file(widget.file),
                     )
                   : Image.file(widget.file),
             ),
-          ),
-        ),
-        Positioned(
-          top: 8,
-          right: 8,
-          child: IconButton(
-            icon: const Icon(Icons.info_outline, color: Colors.white),
-            tooltip: 'Información',
-            onPressed: _showImageInfo,
           ),
         ),
         // Zonas laterales: un toque pasa a la foto/video siguiente o anterior.
@@ -568,36 +755,21 @@ class _InlineImagePageState extends State<_InlineImagePage> {
               ),
             ),
           ),
+        // El ícono de información va al final para quedar dibujado (y
+        // "tocable") por encima de las zonas laterales; antes estaba antes
+        // que ellas y el toque lo interceptaba la navegación.
+        Positioned(
+          top: 8,
+          right: 8,
+          child: IconButton(
+            icon: const Icon(Icons.info_outline, color: Colors.white),
+            tooltip: 'Información',
+            onPressed: _showImageInfo,
+          ),
+        ),
       ],
     );
   }
-}
-
-/// Fondo tipo "tablero de ajedrez" clásico de los editores de imagen, para
-/// poder ubicar los bordes de una foto PNG con transparencia.
-class _CheckerboardPainter extends CustomPainter {
-  static const double _tile = 16;
-  static const Color _light = Color(0xFFBDBDBD);
-  static const Color _dark = Color(0xFF8A8A8A);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paintLight = Paint()..color = _light;
-    final paintDark = Paint()..color = _dark;
-    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), paintLight);
-    for (double y = 0; y < size.height; y += _tile) {
-      for (double x = 0; x < size.width; x += _tile) {
-        final col = (x / _tile).floor();
-        final row = (y / _tile).floor();
-        if ((col + row) % 2 == 0) {
-          canvas.drawRect(Rect.fromLTWH(x, y, _tile, _tile), paintDark);
-        }
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 class _InlineVideoPage extends StatefulWidget {
@@ -615,6 +787,7 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
   String? _errorMessage;
 
   late double _speed;
+  late double _holdSpeed;
   late BoxFit _fit;
   late bool _looping;
   late bool _muted;
@@ -626,6 +799,9 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
   double? _scrubPreviewMs;
   bool _fastForwarding = false;
   bool _rewinding = false;
+  ValueNotifier<int>? _pauseRequests;
+
+  void _pauseForTool() => _controller?.pause();
   Timer? _rewindTimer;
 
   double? _seekBubbleSeconds; // si no es null, muestra el "+10s"/"-10s" a un lado
@@ -647,12 +823,15 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
     super.initState();
     final s = SettingsService.instance;
     _speed = s.videoSpeed;
+    _holdSpeed = s.holdSpeed;
     _fit = _fits[s.videoFitIndex.clamp(0, _fits.length - 1)];
     _looping = s.videoLoop;
     _muted = s.videoMuted;
     _volume = s.videoVolume;
     _brightness = s.videoBrightness;
     _zoomController.addListener(_onZoomChanged);
+    _pauseRequests = context.findAncestorStateOfType<_MediaViewerScreenState>()?.pauseRequests;
+    _pauseRequests?.addListener(_pauseForTool);
     _init();
   }
 
@@ -666,14 +845,14 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
 
   void _resetZoom() => _zoomController.value = Matrix4.identity();
 
+  // Cambio instantáneo: mientras el PageView anima, ignora los toques, y por
+  // eso no se podía volver a tocar ni hacer zoom enseguida.
   void _goAdjacent(bool forward) {
     final page = context.findAncestorStateOfType<_MediaViewerScreenState>();
     if (page == null) return;
-    if (forward) {
-      page._pageController.nextPage(duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
-    } else {
-      page._pageController.previousPage(duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
-    }
+    final target = page._index + (forward ? 1 : -1);
+    if (target < 0 || target >= page._files.length) return;
+    page._pageController.jumpToPage(target);
   }
 
   Future<void> _init() async {
@@ -739,6 +918,11 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
   @override
   void didUpdateWidget(covariant _InlineVideoPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.active && !widget.active) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _resetZoom();
+      });
+    }
     final c = _controller;
     if (c == null || !_ready) return;
     if (widget.active) {
@@ -752,6 +936,7 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
   void dispose() {
     _seekBubbleTimer?.cancel();
     _rewindTimer?.cancel();
+    _pauseRequests?.removeListener(_pauseForTool);
     _controller?.removeListener(_onTick);
     _controller?.dispose();
     _zoomController.removeListener(_onZoomChanged);
@@ -858,7 +1043,7 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
     final c = _controller;
     if (c == null || _fastForwarding) return;
     setState(() => _fastForwarding = true);
-    c.setPlaybackSpeed(2.0);
+    c.setPlaybackSpeed(_holdSpeed);
   }
 
   void _stopFastForward() {
@@ -879,7 +1064,7 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
     _rewindTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
       final ctrl = _controller;
       if (ctrl == null) return;
-      final target = ctrl.value.position - const Duration(milliseconds: 400);
+      final target = ctrl.value.position - Duration(milliseconds: (200 * _holdSpeed).round());
       ctrl.seekTo(target < Duration.zero ? Duration.zero : target);
     });
   }
@@ -905,6 +1090,16 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
     return h > 0 ? '$h:$m:$s' : '$m:$s';
   }
 
+  String get _dateLabel {
+    try {
+      final d = widget.file.statSync().modified;
+      String two(int n) => n.toString().padLeft(2, '0');
+      return '${two(d.day)}/${two(d.month)}/${d.year} ${two(d.hour)}:${two(d.minute)}';
+    } catch (_) {
+      return '—';
+    }
+  }
+
   void _showInfo() {
     final controller = _controller;
     showDialog(
@@ -918,6 +1113,8 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
             Text('Nombre: ${folderName(widget.file.path)}'),
             const SizedBox(height: 8),
             Text('Tamaño: $_sizeLabel'),
+            const SizedBox(height: 8),
+            Text('Fecha: ${_dateLabel}'),
             if (_ready && controller != null) ...[
               const SizedBox(height: 8),
               Text('Duración: ${controller.value.duration}'),
@@ -1026,7 +1223,7 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
               }
             },
             onInteractionEnd: (details) {
-              context.findAncestorStateOfType<_MediaViewerScreenState>()?.setPagingEnabled(true);
+              context.findAncestorStateOfType<_MediaViewerScreenState>()?.setPagingEnabled(!_isZoomed);
             },
             child: GestureDetector(
               onTap: _togglePlay,
@@ -1076,21 +1273,26 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
         ),
         if (_fastForwarding || _rewinding)
           Positioned(
+            left: _rewinding ? 24 : null,
+            right: _fastForwarding ? 24 : null,
             top: 0,
             bottom: 0,
-            left: _rewinding ? 0 : null,
-            right: _fastForwarding ? 0 : null,
-            width: MediaQuery.of(context).size.width * 0.3,
-            child: Container(
-              color: Colors.black26,
-              alignment: Alignment.center,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(_rewinding ? Icons.fast_rewind : Icons.fast_forward, color: Colors.white),
-                  const SizedBox(width: 4),
-                  const Text('2x', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                ],
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Colors.black54,
+                  borderRadius: BorderRadius.circular(30),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(_rewinding ? Icons.fast_rewind : Icons.fast_forward, color: Colors.white),
+                    const SizedBox(width: 6),
+                    Text('${_holdSpeed.toStringAsFixed(_holdSpeed == _holdSpeed.roundToDouble() ? 0 : 1)}x',
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1166,13 +1368,27 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
                       ? Colors.deepPurpleAccent
                       : Colors.white,
                 ),
+                // Este ícono ya no cambia la velocidad normal (eso se hace
+                // tocando "x1" abajo a la derecha): ahora elige a qué
+                // velocidad avanza el video al MANTENER presionado el lado
+                // derecho o izquierdo.
                 PopupMenuButton<double>(
-                  icon: const Icon(Icons.speed, color: Colors.white, size: 22),
-                  tooltip: 'Velocidad de reproducción',
-                  initialValue: _speed,
-                  onSelected: _setSpeed,
-                  itemBuilder: (ctx) =>
-                      _speeds.map((s) => PopupMenuItem(value: s, child: Text('${s}x'))).toList(),
+                  icon: const Icon(Icons.fast_forward, color: Colors.white, size: 22),
+                  tooltip: 'Velocidad al mantener presionado',
+                  initialValue: _holdSpeed,
+                  onSelected: (v) {
+                    setState(() => _holdSpeed = v);
+                    SettingsService.instance.setHoldSpeed(v);
+                  },
+                  itemBuilder: (ctx) => _speeds
+                      .where((s) => s > 1)
+                      .map((s) => PopupMenuItem(value: s, child: Text('${s}x al mantener')))
+                      .toList(),
+                ),
+                _compactIcon(
+                  Icons.drive_file_rename_outline,
+                  'Renombrar video',
+                  () => context.findAncestorStateOfType<_MediaViewerScreenState>()?.renameCurrent(),
                 ),
                 _compactIcon(Icons.info_outline, 'Información', _showInfo),
               ],
@@ -1267,8 +1483,19 @@ class _InlineVideoPageState extends State<_InlineVideoPage> {
                         onPressed: _togglePlay,
                       ),
                       const Spacer(),
-                      Text('${_speed}x', style: const TextStyle(color: Colors.white)),
-                      const SizedBox(width: 16),
+                      PopupMenuButton<double>(
+                        tooltip: 'Velocidad de reproducción',
+                        initialValue: _speed,
+                        onSelected: _setSpeed,
+                        itemBuilder: (ctx) =>
+                            _speeds.map((s) => PopupMenuItem(value: s, child: Text('${s}x'))).toList(),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                          child: Text('${_speed}x',
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
                     ],
                   ),
                 ],

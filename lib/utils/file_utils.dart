@@ -49,3 +49,34 @@ String parentPath(String path) {
   if (idx <= 0) return sep;
   return trimmed.substring(0, idx);
 }
+
+/// Caracteres que no se pueden usar en nombres de archivos/carpetas en
+/// Android (el almacenamiento emulado los rechaza con "Operation not
+/// permitted"). Se agregan también % y $ porque en este dispositivo
+/// provocaron el mismo error. Se validan ANTES de intentar renombrar, para
+/// dar un mensaje claro en vez de un error técnico confuso.
+const List<String> _illegalNameChars = ['"', '*', '/', ':', '<', '>', '?', '\\', '|', '%', '\$'];
+
+/// Devuelve un mensaje de error si el nombre no es válido, o null si sirve.
+String? validateName(String name) {
+  final trimmed = name.trim();
+  if (trimmed.isEmpty) return 'El nombre no puede estar vacío';
+  if (trimmed == '.' || trimmed == '..') return 'Nombre no válido';
+  final found = _illegalNameChars.where((c) => trimmed.contains(c)).toList();
+  if (found.isNotEmpty) {
+    return 'No se permite: ${found.join('  ')}\n'
+        'Android no admite estos caracteres en nombres: '
+        '${_illegalNameChars.join(' ')}';
+  }
+  return null;
+}
+
+/// Alternativa para nombres con símbolos que Android rechaza: los cambia por
+/// gemelos visuales (｜ ＊ ％ ＄ …) que sí se pueden guardar.
+String toSafeName(String name) {
+  const map = {
+    '"': '＂', '*': '＊', '/': '／', ':': '：', '<': '＜', '>': '＞',
+    '?': '？', '\\': '＼', '|': '｜', '%': '％', '\$': '＄',
+  };
+  return name.split('').map((c) => map[c] ?? c).join();
+}

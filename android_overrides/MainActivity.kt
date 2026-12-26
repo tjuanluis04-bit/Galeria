@@ -1,6 +1,9 @@
 package com.galeria.app.galeria_app
 
+import android.content.Intent
 import android.media.MediaCodec
+import android.media.MediaMetadataRetriever
+import android.provider.DocumentsContract
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
@@ -16,6 +19,17 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.galeria.app/system")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "openSystemFiles") {
+                    result.notImplemented()
+                } else if (openSystemFiles()) {
+                    result.success(true)
+                } else {
+                    result.error("NO_FILES_APP", "No hay app Archivos disponible", null)
+                }
+            }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName).setMethodCallHandler { call, result ->
             if (call.method != "generate") {
@@ -67,6 +81,24 @@ class MainActivity : FlutterActivity() {
      * clave más cercano al tiempo pedido, no en el milisegundo exacto. En la
      * práctica la diferencia es de una fracción de segundo.
      */
+    /** Abre la app "Archivos" de Android (en muchos equipos deja ver Android/data). */
+    private fun openSystemFiles(): Boolean {
+        try {
+            val uri = DocumentsContract.buildRootUri("com.android.externalstorage.documents", "primary")
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "vnd.android.document/root"))
+            return true
+        } catch (_: Exception) {
+        }
+        for (pkg in listOf("com.google.android.documentsui", "com.android.documentsui")) {
+            try {
+                startActivity(Intent().setClassName(pkg, "com.android.documentsui.files.FilesActivity"))
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        return false
+    }
+
     private fun generateHighlight(sourcePath: String, outputPath: String, ranges: List<Pair<Long, Long>>) {
         val videoExtractor = MediaExtractor()
         videoExtractor.setDataSource(sourcePath)
@@ -104,6 +136,17 @@ class MainActivity : FlutterActivity() {
         if (audioTrack != -1) audioExtractor.selectTrack(audioTrack)
 
         val muxer = MediaMuxer(outputPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        // Sin esto, los videos grabados en vertical salen acostados.
+        try {
+            val retriever = MediaMetadataRetriever()
+            retriever.setDataSource(sourcePath)
+            val rotation = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                ?.toIntOrNull() ?: 0
+            retriever.release()
+            muxer.setOrientationHint(rotation)
+        } catch (_: Exception) {
+        }
         val muxerVideoTrack = muxer.addTrack(videoFormat)
         val muxerAudioTrack = if (audioTrack != -1 && audioFormat != null) muxer.addTrack(audioFormat) else -1
         muxer.start()
@@ -118,8 +161,11 @@ class MainActivity : FlutterActivity() {
                 val segmentDurationUs = (endUs - startUs).coerceAtLeast(1)
 
                 // ---- Video de este tramo ----
-                videoExtractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                // Se busca el fotograma clave ANTERIOR (no el "más cercano"): así
+                // el tramo nunca arranca después de lo pedido ni deja un hueco.
+                videoExtractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                 var firstVideoTimeUs = -1L
+                var segmentEndUs = cumulativeOffsetUs
                 while (true) {
                     if (videoExtractor.sampleTrackIndex != videoTrack) {
                         if (!videoExtractor.advance()) break else continue
@@ -136,33 +182,47 @@ class MainActivity : FlutterActivity() {
                     bufferInfo.presentationTimeUs = cumulativeOffsetUs + (sampleTime - firstVideoTimeUs)
                     muxer.writeSampleData(muxerVideoTrack, buffer, bufferInfo)
                     wroteAnySample = true
+                    if (bufferInfo.presentationTimeUs > segmentEndUs) segmentEndUs = bufferInfo.presentationTimeUs
                     if (!videoExtractor.advance()) break
                 }
 
                 // ---- Audio de este tramo (si el video tiene) ----
                 if (audioTrack != -1 && muxerAudioTrack != -1) {
-                    audioExtractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-                    var firstAudioTimeUs = -1L
+                    // El audio arranca en el MISMO punto en que realmente arrancó
+                    // el video de este tramo (que puede ser un poco antes de lo
+                    // pedido por el fotograma clave): así imagen y sonido no se
+                    // desfasan en cada escena.
+                    val audioStartUs = if (firstVideoTimeUs >= 0) firstVideoTimeUs else startUs
+                    audioExtractor.seekTo(audioStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                     while (true) {
                         if (audioExtractor.sampleTrackIndex != audioTrack) {
                             if (!audioExtractor.advance()) break else continue
                         }
                         val sampleTime = audioExtractor.sampleTime
                         if (sampleTime < 0 || sampleTime > endUs) break
-                        if (firstAudioTimeUs < 0) firstAudioTimeUs = sampleTime
+                        if (sampleTime < audioStartUs) {
+                            if (!audioExtractor.advance()) break else continue
+                        }
                         buffer.clear()
                         val size = audioExtractor.readSampleData(buffer, 0)
                         if (size < 0) break
                         bufferInfo.offset = 0
                         bufferInfo.size = size
                         bufferInfo.flags = audioExtractor.sampleFlags
-                        bufferInfo.presentationTimeUs = cumulativeOffsetUs + (sampleTime - firstAudioTimeUs)
+                        bufferInfo.presentationTimeUs = cumulativeOffsetUs + (sampleTime - audioStartUs)
                         muxer.writeSampleData(muxerAudioTrack, buffer, bufferInfo)
+                        if (bufferInfo.presentationTimeUs > segmentEndUs) segmentEndUs = bufferInfo.presentationTimeUs
                         if (!audioExtractor.advance()) break
                     }
                 }
 
-                cumulativeOffsetUs += segmentDurationUs
+                // La siguiente escena arranca justo DESPUÉS de lo que realmente se
+                // escribió (no de lo que se pidió): antes se usaba la duración
+                // pedida y, si el fotograma clave caía distinto, quedaba un
+                // hueco (el video se congelaba unos segundos) o un solapamiento.
+                if (segmentEndUs > cumulativeOffsetUs) {
+                    cumulativeOffsetUs = segmentEndUs + 33_333L
+                }
             }
         } finally {
             // Importante: stop()/release() se protegen cada uno por separado.

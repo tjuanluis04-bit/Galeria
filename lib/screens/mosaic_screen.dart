@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../services/settings_service.dart';
 import '../services/thumbnail_cache.dart';
 import '../utils/file_utils.dart';
+import 'frame_export_screen.dart';
 
 /// Genera una imagen tipo "contact sheet": una grilla con fotogramas
 /// tomados a lo largo de todo el video. Cantidad de imágenes, rango de
@@ -315,7 +316,19 @@ class _MosaicScreenState extends State<MosaicScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Mosaico del video')),
+      appBar: AppBar(
+        title: const Text('Mosaico del video'),
+        actions: [
+          TextButton.icon(
+            icon: const Icon(Icons.burst_mode_outlined),
+            label: const Text('Sueltos'),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => FrameExportScreen(videoPath: widget.videoPath)),
+            ),
+          ),
+        ],
+      ),
       body: _loadingDuration
           ? const Center(child: CircularProgressIndicator())
           : SingleChildScrollView(

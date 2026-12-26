@@ -32,6 +32,15 @@ class FileOps {
     }
   }
 
+  static Future<FileOpResult> renameFile(String oldPath, String newPath) async {
+    try {
+      await File(oldPath).rename(newPath);
+      return const FileOpResult(success: true);
+    } catch (e) {
+      return FileOpResult(success: false, error: e.toString());
+    }
+  }
+
   static Future<FileOpResult> deleteDir(String path) async {
     try {
       await Directory(path).delete(recursive: true);

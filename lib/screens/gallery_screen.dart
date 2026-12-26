@@ -12,6 +12,7 @@ import '../services/folder_stats.dart';
 import '../services/storage_roots.dart';
 import '../services/thumbnail_cache.dart';
 import '../services/quick_access_service.dart';
+import '../services/favorites_service.dart';
 import '../widgets/video_tile_thumbnail.dart';
 import '../widgets/move_picker_sheet.dart';
 import 'media_viewer_screen.dart';
@@ -67,6 +68,7 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
     await SettingsService.instance.load();
     await CategoryService.instance.load();
     await QuickAccessService.instance.load();
+    await FavoritesService.instance.load();
     if (_isRoot) {
       final roots = await StorageRoots.detect();
       final extra = roots.where((r) => r.path != rootStoragePath).toList();
@@ -80,6 +82,45 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
       });
     }
     _load();
+    _startWatching();
+  }
+
+  // Vigila la carpeta abierta: si aparece un archivo nuevo (por ejemplo un
+  // highlight reel recién generado, un mosaico, un recorte) o desaparece
+  // alguno, la grilla se actualiza sola, sin tocar el ícono de actualizar.
+  Timer? _watchTimer;
+  String _dirSignature = '';
+
+  Future<String> _computeSignature() async {
+    try {
+      final dir = Directory(_currentRoot);
+      final stat = await dir.stat();
+      var count = 0;
+      await for (final _ in dir.list(followLinks: false)) {
+        count++;
+      }
+      return '${stat.modified.millisecondsSinceEpoch}:$count';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  void _startWatching() {
+    _watchTimer?.cancel();
+    _watchTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      if (!mounted || _loading || _selectionMode || _dragSelecting) return;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return; // hay otra pantalla encima
+      if (_isRoot && _selectedGroup != 'Todas') return;
+      final sig = await _computeSignature();
+      if (!mounted || sig.isEmpty) return;
+      if (_dirSignature.isEmpty) {
+        _dirSignature = sig; // primera lectura: queda como punto de partida
+      } else if (sig != _dirSignature) {
+        _dirSignature = sig;
+        await _load();
+      }
+    });
   }
 
   void _onTabChanged() {
@@ -94,6 +135,7 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
 
   @override
   void dispose() {
+    _watchTimer?.cancel();
     _tabController?.dispose();
     _longPressTimer?.cancel();
     _edgeScrollTimer?.cancel();
@@ -102,6 +144,10 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
   }
 
   Future<void> _load() async {
+    // Cada carpeta puede tener sus propios ajustes de vista (o usar los
+    // generales): se activan los de esta antes de cargar y ordenar.
+    SettingsService.instance.activateFor(_currentRoot);
+    _dirSignature = ''; // se vuelve a tomar la referencia después de cargar
     setState(() {
       _loading = true;
       _error = null;
@@ -184,6 +230,8 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
 
   final Map<String, FolderStats> _folderStatsCache = {};
 
+  final Map<String, DateTime> _folderModified = {};
+
   int _compareFolder(Directory a, Directory b) {
     final s = SettingsService.instance;
     int cmp;
@@ -198,6 +246,10 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
       case FolderSortField.fileCount:
         cmp = (_folderStatsCache[a.path]?.total ?? 0)
             .compareTo(_folderStatsCache[b.path]?.total ?? 0);
+        break;
+      case FolderSortField.modified:
+        cmp = (_folderModified[a.path] ?? DateTime.fromMillisecondsSinceEpoch(0))
+            .compareTo(_folderModified[b.path] ?? DateTime.fromMillisecondsSinceEpoch(0));
         break;
     }
     return s.folderSortDescending ? -cmp : cmp;
@@ -217,7 +269,14 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
         } catch (_) {}
       }));
     }
-    if (s.folderSortField != FolderSortField.name) {
+    if (s.folderSortField == FolderSortField.modified) {
+      await Future.wait(_folders.map((d) async {
+        try {
+          _folderModified[d.path] = (await d.stat()).modified;
+        } catch (_) {}
+      }));
+    }
+    if (s.folderSortField != FolderSortField.name && s.folderSortField != FolderSortField.modified) {
       final results = await Future.wait(_folders.map((d) => FolderStatsService.instance.directStats(d.path)));
       for (var i = 0; i < _folders.length; i++) {
         _folderStatsCache[_folders[i].path] = results[i];
@@ -236,6 +295,8 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
         return _mediaFiles.where((f) => isImageFile(f.path)).toList();
       case ContentFilter.videos:
         return _mediaFiles.where((f) => isVideoFile(f.path)).toList();
+      case ContentFilter.favorites:
+        return _mediaFiles.where((f) => FavoritesService.instance.isFavorite(f.path)).toList();
       case ContentFilter.all:
         return _mediaFiles;
     }
@@ -445,7 +506,7 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
   // ---------- Crear / renombrar / borrar carpetas ----------
 
   Future<void> _createFolder() async {
-    final name = await _promptText(title: 'Nueva carpeta', hint: 'Nombre de la carpeta');
+    final name = await _promptValidatedName(title: 'Nueva carpeta');
     if (name == null || name.trim().isEmpty) return;
     final newPath = '$_currentRoot/${name.trim()}';
     if (await Directory(newPath).exists()) {
@@ -460,9 +521,52 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
     }
   }
 
+  /// Pide un nombre y NO deja aceptar uno con caracteres que Android rechaza
+  /// (| * ? : < > " \\ / % $): muestra el motivo en el mismo cuadro, en vez
+  /// de intentar renombrar y terminar en un error técnico.
+  Future<String?> _promptValidatedName({required String title, String? initial}) {
+    final controller = TextEditingController(text: initial ?? '');
+    String? error;
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: Text(title),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: InputDecoration(errorText: error, errorMaxLines: 4),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            if (error != null)
+              TextButton(
+                onPressed: () {
+                  controller.text = toSafeName(controller.text);
+                  setD(() => error = null);
+                },
+                child: const Text('Usar símbolos parecidos'),
+              ),
+            FilledButton(
+              onPressed: () {
+                final err = validateName(controller.text);
+                if (err != null) {
+                  setD(() => error = err);
+                  return;
+                }
+                Navigator.pop(ctx, controller.text.trim());
+              },
+              child: const Text('Aceptar'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _renameFolder(Directory dir) async {
     final currentName = folderName(dir.path);
-    final name = await _promptText(title: 'Renombrar carpeta', hint: 'Nuevo nombre', initial: currentName);
+    final name = await _promptValidatedName(title: 'Renombrar carpeta', initial: currentName);
     if (name == null || name.trim().isEmpty || name.trim() == currentName) return;
     final newPath = '${parentPath(dir.path)}/${name.trim()}';
     final result = await FileOps.renameDir(dir.path, newPath);
@@ -476,8 +580,109 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
     }
   }
 
+  /// Suma el peso de archivos sueltos y de carpetas completas (con todo lo
+  /// que tengan adentro), para mostrarlo antes de borrar.
+  Future<int> _totalBytes(Iterable<String> files, Iterable<String> folders) async {
+    var total = 0;
+    for (final f in files) {
+      try {
+        total += await File(f).length();
+      } catch (_) {}
+    }
+    for (final d in folders) {
+      try {
+        await for (final e in Directory(d).list(recursive: true, followLinks: false)) {
+          if (e is File) {
+            try {
+              total += await e.length();
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    }
+    return total;
+  }
+
+  /// Información de lo seleccionado: para carpetas, peso + cantidad de videos
+  /// e imágenes (con todo lo que tengan adentro); para fotos/videos, el peso.
+  Future<void> _showSelectionInfo() async {
+    var folderBytes = 0, images = 0, videos = 0;
+    for (final d in _selectedFolders) {
+      try {
+        await for (final e in Directory(d).list(recursive: true, followLinks: false)) {
+          if (e is! File) continue;
+          if (isImageFile(e.path)) {
+            images++;
+          } else if (isVideoFile(e.path)) {
+            videos++;
+          } else {
+            continue;
+          }
+          try {
+            folderBytes += await e.length();
+          } catch (_) {}
+        }
+      } catch (_) {}
+    }
+    final fileBytes = await _totalBytes(_selectedFiles, const []);
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Información de la selección'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (_selectedFolders.isNotEmpty) ...[
+              Text('${_selectedFolders.length} carpeta(s)',
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              Text('Peso: ${formatBytes(folderBytes)}'),
+              Text('Imágenes: $images'),
+              Text('Videos: $videos'),
+              const Text('(cuenta también lo que hay dentro de sus subcarpetas)',
+                  style: TextStyle(fontSize: 11, color: Colors.grey)),
+              const SizedBox(height: 12),
+            ],
+            if (_selectedFiles.isNotEmpty) ...[
+              Text('${_selectedFiles.length} foto(s)/video(s)',
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              Text('Peso: ${formatBytes(fileBytes)}'),
+            ],
+          ],
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cerrar'))],
+      ),
+    );
+  }
+
+  /// Renombra un archivo (conserva la extensión).
+  Future<void> _renameFile(String path) async {
+    final fullName = folderName(path);
+    final dot = fullName.lastIndexOf('.');
+    final base = dot > 0 ? fullName.substring(0, dot) : fullName;
+    final ext = dot > 0 ? fullName.substring(dot) : '';
+    final name = await _promptValidatedName(title: 'Renombrar video', initial: base);
+    if (name == null || name.isEmpty || name == base) return;
+    final newPath = '${parentPath(path)}/$name$ext';
+    if (await File(newPath).exists()) {
+      _showSnack('Ya existe un archivo con ese nombre');
+      return;
+    }
+    final result = await FileOps.renameFile(path, newPath);
+    if (result.success) {
+      await FavoritesService.instance.rename(path, newPath);
+      _clearSelection();
+      _load();
+    } else {
+      _showSnack('Error al renombrar: ${result.error}');
+    }
+  }
+
   Future<void> _deleteFolder(Directory dir) async {
-    final confirm = await _confirm('¿Eliminar la carpeta "${folderName(dir.path)}" y todo su contenido?');
+    final bytes = await _totalBytes(const [], [dir.path]);
+    final confirm = await _confirm(
+        '¿Eliminar la carpeta "${folderName(dir.path)}" y todo su contenido?\n\nPeso: ${formatBytes(bytes)}');
     if (confirm != true) return;
     final result = await FileOps.deleteDir(dir.path);
     if (result.success) {
@@ -492,10 +697,11 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
 
   Future<void> _deleteSelected() async {
     final total = _selectedFiles.length + _selectedFolders.length;
+    final bytes = await _totalBytes(_selectedFiles, _selectedFolders);
     final confirm = await _confirm(
       '¿Eliminar $total elemento(s)'
       '${_selectedFolders.isNotEmpty ? " (incluye carpetas completas con su contenido)" : ""}? '
-      'Esta acción no se puede deshacer.',
+      'Esta acción no se puede deshacer.\n\nPeso total: ${formatBytes(bytes)}',
     );
     if (confirm != true) return;
     for (final p in _selectedFiles.toList()) {
@@ -686,139 +892,107 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
 
   /// Categoriza de una sola vez todas las carpetas marcadas en la selección
   /// múltiple (checkbox on/off por categoría se aplica a todas juntas).
-  void _categorizeSelectedFolders() {
-    final paths = _selectedFolders.toList();
+  void _categorizeSelectedFolders() => _categorizeDialog(_selectedFolders.toList());
+
+  void _showCategorizeDialog(Directory dir) => _categorizeDialog([dir.path]);
+
+  /// Cuadro ÚNICO para categorizar una o varias carpetas (las tres formas de
+  /// categorizar usan este mismo): la lista tiene scroll, así que se pueden
+  /// tener todas las categorías que quieras (antes, pasadas ~15 se cortaban
+  /// fuera de pantalla). "Nueva categoría" está arriba, siempre a mano, y
+  /// cada categoría se puede renombrar o borrar desde acá mismo.
+  void _categorizeDialog(List<String> paths) {
     if (paths.isEmpty) return;
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
+        builder: (ctx, setD) {
           final all = CategoryService.instance.categoryNames;
           bool allIn(String cat) =>
               paths.every((p) => CategoryService.instance.categoriesOf(p).contains(cat));
           return AlertDialog(
-            title: Text('Categorizar ${paths.length} carpetas'),
+            title: Text(paths.length == 1
+                ? 'Categorizar "${folderName(paths.first)}"'
+                : 'Categorizar ${paths.length} carpetas'),
             content: SizedBox(
               width: double.maxFinite,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (all.isEmpty) const Text('Todavía no creaste ninguna categoría.'),
-                  for (final cat in all)
-                    CheckboxListTile(
-                      title: Text(cat),
-                      value: allIn(cat),
-                      onChanged: (checked) async {
-                        for (final p in paths) {
-                          if (checked == true) {
-                            await CategoryService.instance.addFolderToCategory(p, cat);
-                          } else {
-                            await CategoryService.instance.removeFolderFromCategory(p, cat);
-                          }
-                        }
-                        setDialogState(() {});
-                        setState(() {});
-                      },
-                    ),
                   Align(
                     alignment: Alignment.centerLeft,
                     child: TextButton.icon(
                       icon: const Icon(Icons.add),
                       label: const Text('Nueva categoría'),
                       onPressed: () async {
-                        final controller = TextEditingController();
-                        final name = await showDialog<String>(
-                          context: ctx,
-                          builder: (ctx2) => AlertDialog(
-                            title: const Text('Nueva categoría'),
-                            content: TextField(controller: controller, autofocus: true),
-                            actions: [
-                              TextButton(
-                                  onPressed: () => Navigator.pop(ctx2), child: const Text('Cancelar')),
-                              FilledButton(
-                                  onPressed: () => Navigator.pop(ctx2, controller.text),
-                                  child: const Text('Crear')),
-                            ],
-                          ),
-                        );
-                        if (name != null && name.trim().isNotEmpty) {
-                          await CategoryService.instance.createCategory(name.trim());
-                          for (final p in paths) {
-                            await CategoryService.instance.addFolderToCategory(p, name.trim());
-                          }
-                          setDialogState(() {});
-                          setState(() {});
+                        final name = await _promptText(title: 'Nueva categoría', hint: 'Nombre');
+                        if (name == null || name.trim().isEmpty) return;
+                        await CategoryService.instance.createCategory(name.trim());
+                        for (final p in paths) {
+                          await CategoryService.instance.addFolderToCategory(p, name.trim());
                         }
+                        setD(() {});
+                        if (mounted) setState(() {});
                       },
                     ),
                   ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Listo')),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  void _showCategorizeDialog(Directory dir) {
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          final current = CategoryService.instance.categoriesOf(dir.path);
-          final all = CategoryService.instance.categoryNames;
-          return AlertDialog(
-            title: Text('Categorizar "${folderName(dir.path)}"'),
-            content: SizedBox(
-              width: double.maxFinite,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (all.isEmpty) const Text('Todavía no creaste ninguna categoría.'),
-                  for (final cat in all)
-                    CheckboxListTile(
-                      title: Text(cat),
-                      value: current.contains(cat),
-                      onChanged: (checked) async {
-                        if (checked == true) {
-                          await CategoryService.instance.addFolderToCategory(dir.path, cat);
-                        } else {
-                          await CategoryService.instance.removeFolderFromCategory(dir.path, cat);
-                        }
-                        setDialogState(() {});
-                      },
+                  if (all.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.all(12),
+                      child: Text('Todavía no creaste ninguna categoría.'),
                     ),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      icon: const Icon(Icons.add),
-                      label: const Text('Nueva categoría'),
-                      onPressed: () async {
-                        final controller = TextEditingController();
-                        final name = await showDialog<String>(
-                          context: ctx,
-                          builder: (ctx2) => AlertDialog(
-                            title: const Text('Nueva categoría'),
-                            content: TextField(controller: controller, autofocus: true),
-                            actions: [
-                              TextButton(
-                                  onPressed: () => Navigator.pop(ctx2), child: const Text('Cancelar')),
-                              FilledButton(
-                                  onPressed: () => Navigator.pop(ctx2, controller.text),
-                                  child: const Text('Crear')),
-                            ],
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final cat in all)
+                          CheckboxListTile(
+                            dense: true,
+                            controlAffinity: ListTileControlAffinity.leading,
+                            title: Text(cat),
+                            secondary: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.edit_outlined, size: 20),
+                                  tooltip: 'Renombrar categoría',
+                                  onPressed: () async {
+                                    final newName =
+                                        await _promptText(title: 'Renombrar categoría', initial: cat);
+                                    if (newName == null || newName.trim().isEmpty) return;
+                                    await CategoryService.instance.renameCategory(cat, newName.trim());
+                                    setD(() {});
+                                    if (mounted) setState(() {});
+                                  },
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.delete_outline, size: 20, color: Colors.redAccent),
+                                  tooltip: 'Eliminar categoría',
+                                  onPressed: () async {
+                                    final ok = await _confirm(
+                                        '¿Eliminar la categoría "$cat"? Las carpetas no se tocan, solo se quita este acceso rápido al mover.');
+                                    if (ok != true) return;
+                                    await CategoryService.instance.deleteCategory(cat);
+                                    setD(() {});
+                                    if (mounted) setState(() {});
+                                  },
+                                ),
+                              ],
+                            ),
+                            value: allIn(cat),
+                            onChanged: (checked) async {
+                              for (final p in paths) {
+                                if (checked == true) {
+                                  await CategoryService.instance.addFolderToCategory(p, cat);
+                                } else {
+                                  await CategoryService.instance.removeFolderFromCategory(p, cat);
+                                }
+                              }
+                              setD(() {});
+                              if (mounted) setState(() {});
+                            },
                           ),
-                        );
-                        if (name != null && name.trim().isNotEmpty) {
-                          await CategoryService.instance.createCategory(name.trim());
-                          await CategoryService.instance.addFolderToCategory(dir.path, name.trim());
-                          setDialogState(() {});
-                        }
-                      },
+                      ],
                     ),
                   ),
                 ],
@@ -848,6 +1022,21 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Aplicar solo a esta carpeta'),
+                    subtitle: Text(s.applyToFolderOnly
+                        ? 'Estos ajustes valen solo en esta carpeta'
+                        : 'Estos ajustes valen para todas las carpetas'),
+                    value: s.applyToFolderOnly,
+                    onChanged: (v) async {
+                      await s.setApplyToFolderOnly(v);
+                      setSheetState(() {});
+                      setState(() {});
+                      await _applySort();
+                    },
+                  ),
+                  const Divider(),
                   Text('Contenido', style: Theme.of(context).textTheme.titleSmall),
                   Wrap(
                     spacing: 8,
@@ -929,12 +1118,17 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
                     ],
                   ),
                   const SizedBox(height: 16),
-                  Text('Columnas de la grilla: ${s.gridColumns}', style: Theme.of(context).textTheme.titleSmall),
+                  Text(
+                    s.gridColumns == 1
+                        ? 'Columnas de la grilla: 1 (una por fila, tipo reels)'
+                        : 'Columnas de la grilla: ${s.gridColumns}',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
                   Slider(
                     value: s.gridColumns.toDouble(),
-                    min: 2,
+                    min: 1,
                     max: 6,
-                    divisions: 4,
+                    divisions: 5,
                     label: '${s.gridColumns}',
                     onChanged: (v) async {
                       await s.setGridColumns(v.round());
@@ -973,6 +1167,7 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
         ContentFilter.all => 'Todo',
         ContentFilter.images => 'Solo imágenes',
         ContentFilter.videos => 'Solo videos',
+        ContentFilter.favorites => 'Favoritos ♥',
       };
 
   String _sortLabel(SortField f) => switch (f) {
@@ -986,6 +1181,7 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
         FolderSortField.name => 'Nombre',
         FolderSortField.size => 'Tamaño',
         FolderSortField.fileCount => 'Cantidad de archivos',
+        FolderSortField.modified => 'Fecha de modificación',
       };
 
   String _indicatorLabel(VideoIndicator v) => switch (v) {
@@ -1039,6 +1235,19 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
                     tooltip: 'Renombrar',
                     onPressed: () => _renameFolder(Directory(_selectedFolders.first)),
                   ),
+                if (_selectedFiles.length == 1 &&
+                    _selectedFolders.isEmpty &&
+                    isVideoFile(_selectedFiles.first))
+                  IconButton(
+                    icon: const Icon(Icons.drive_file_rename_outline),
+                    tooltip: 'Renombrar video',
+                    onPressed: () => _renameFile(_selectedFiles.first),
+                  ),
+                IconButton(
+                  icon: const Icon(Icons.info_outline),
+                  tooltip: 'Información de lo seleccionado',
+                  onPressed: _showSelectionInfo,
+                ),
                 if (_selectedFolders.isNotEmpty)
                   IconButton(
                     icon: const Icon(Icons.label_outline),
@@ -1388,6 +1597,23 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
     if (nextIdx != idx) setState(() => _selectedGroup = groups[nextIdx]);
   }
 
+  Widget _systemFilesButton() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: FilledButton.icon(
+        icon: const Icon(Icons.open_in_new),
+        label: const Text('Abrir en la app Archivos del sistema'),
+        onPressed: () async {
+          try {
+            await const MethodChannel('com.galeria.app/system').invokeMethod('openSystemFiles');
+          } catch (_) {
+            _showSnack('No se encontró la app Archivos del sistema en este celular');
+          }
+        },
+      ),
+    );
+  }
+
   Widget _buildBody() {
     if (_isRoot && _selectedGroup != 'Todas') {
       return _buildGroupView(_selectedGroup);
@@ -1397,11 +1623,20 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Text(_error!, textAlign: TextAlign.center),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(_error!, textAlign: TextAlign.center),
+              if (_currentRoot.contains('/Android')) _systemFilesButton(),
+            ],
+          ),
         ),
       );
     }
     final media = _filteredMedia;
+    if (_folders.isEmpty && media.isEmpty && _currentRoot.contains('/Android/')) {
+      return Center(child: _systemFilesButton());
+    }
     if (_folders.isEmpty && media.isEmpty) {
       return const Center(child: Text('Carpeta vacía'));
     }
@@ -1411,6 +1646,7 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
       child: CustomScrollView(
         key: PageStorageKey('gallery_scroll_$_currentRoot'),
         controller: _scrollController,
+        cacheExtent: 1200, // prepara miniaturas antes de que aparezcan
         // Mientras se arrastra el dedo para seleccionar en lote, se bloquea
         // el scroll: si no, el gesto de deslizar hacia arriba/abajo termina
         // moviendo la lista en vez de seguir marcando elementos. El
@@ -1513,32 +1749,66 @@ class _GalleryScreenState extends State<GalleryScreen> with SingleTickerProvider
     final selected = _selectedFiles.contains(file.path);
     final isVideo = isVideoFile(file.path);
     final key = _mediaTileKeys.putIfAbsent(file.path, () => GlobalKey());
-    return GestureDetector(
-      key: key,
-      onTap: () {
-        if (_suppressNextTap) {
-          _suppressNextTap = false;
-          return;
-        }
-        if (_selectionMode) {
-          _toggleSelectFile(file.path);
-          return;
-        }
-        _openViewer(index);
-      },
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          isVideo
-              ? VideoTileThumbnail(path: file.path)
-              : Image.file(file, fit: BoxFit.cover, cacheWidth: 300),
-          if (selected)
-            Container(
-              color: Colors.deepPurple.withOpacity(0.5),
-              alignment: Alignment.center,
-              child: const Icon(Icons.check_circle, color: Colors.white),
-            ),
-        ],
+    final isPng = !isVideo && file.path.toLowerCase().endsWith('.png');
+    final isFav = FavoritesService.instance.isFavorite(file.path);
+    final columns = SettingsService.instance.gridColumns;
+    // Con pocas columnas las miniaturas se ven grandes: se decodifican a
+    // mayor resolución para que no queden borrosas.
+    final decodeWidth = columns == 1 ? 900 : (columns == 2 ? 520 : 300);
+    return RepaintBoundary(
+      child: GestureDetector(
+        key: key,
+        onTap: () {
+          if (_suppressNextTap) {
+            _suppressNextTap = false;
+            return;
+          }
+          if (_selectionMode) {
+            _toggleSelectFile(file.path);
+            return;
+          }
+          _openViewer(index);
+        },
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            isVideo
+                ? VideoTileThumbnail(path: file.path)
+                : Image.file(
+                    file,
+                    fit: BoxFit.cover,
+                    cacheWidth: decodeWidth,
+                    gaplessPlayback: true,
+                    filterQuality: FilterQuality.low,
+                  ),
+            if (isPng)
+              Positioned(
+                left: 4,
+                top: 4,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.shade700,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: const Text('PNG',
+                      style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)),
+                ),
+              ),
+            if (isFav)
+              const Positioned(
+                right: 4,
+                top: 4,
+                child: Icon(Icons.favorite, color: Colors.redAccent, size: 18),
+              ),
+            if (selected)
+              Container(
+                color: Colors.deepPurple.withOpacity(0.5),
+                alignment: Alignment.center,
+                child: const Icon(Icons.check_circle, color: Colors.white),
+              ),
+          ],
+        ),
       ),
     );
   }

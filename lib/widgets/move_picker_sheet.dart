@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/file_ops.dart';
 import '../services/category_service.dart';
 import '../services/folder_stats.dart';
+import '../services/storage_roots.dart';
 import '../utils/file_utils.dart';
 
 /// Abre el panel de "mover a" como una hoja que se desliza encima del
@@ -97,6 +98,20 @@ class _MovePickerContentState extends State<_MovePickerContent> {
     _load();
   }
 
+  // true cuando se entró con la flecha desde una categoría: en ese caso, al
+  // crear una subcarpeta el contenido se mueve directo a ella.
+  bool _fromCategory = false;
+
+  Future<bool> _hasSubfolders(String path) async {
+    try {
+      return await Directory(path)
+          .list(followLinks: false)
+          .any((e) => e is Directory && !folderName(e.path).startsWith('.'));
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _createFolderHere() async {
     final controller = TextEditingController();
     final name = await showDialog<String>(
@@ -112,8 +127,26 @@ class _MovePickerContentState extends State<_MovePickerContent> {
       ),
     );
     if (name == null || name.trim().isEmpty) return;
-    final result = await FileOps.createDir('$_current/${name.trim()}');
+    final invalid = validateName(name);
+    if (invalid != null) {
+      if (mounted) {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            content: Text(invalid),
+            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Entendido'))],
+          ),
+        );
+      }
+      return;
+    }
+    final newPath = '$_current/${name.trim()}';
+    final result = await FileOps.createDir(newPath);
     if (result.success) {
+      if (_fromCategory && mounted) {
+        Navigator.pop(context, newPath); // mover directo a la recién creada
+        return;
+      }
       _load();
     } else if (mounted) {
       ScaffoldMessenger.of(context)
@@ -389,13 +422,32 @@ class _MovePickerContentState extends State<_MovePickerContent> {
           title: Text(folderName(path)),
           subtitle: Text(path, maxLines: 1, overflow: TextOverflow.ellipsis),
           enabled: exists,
-          trailing: IconButton(
-            icon: const Icon(Icons.close, size: 18),
-            tooltip: 'Quitar de esta categoría',
-            onPressed: () async {
-              await CategoryService.instance.removeFolderFromCategory(path, _selectedCategory);
-              if (mounted) setState(() {});
-            },
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                icon: const Icon(Icons.close, size: 18),
+                tooltip: 'Quitar de esta categoría',
+                onPressed: () async {
+                  await CategoryService.instance.removeFolderFromCategory(path, _selectedCategory);
+                  if (mounted) setState(() {});
+                },
+              ),
+              // La flecha aparece solo si la carpeta tiene subcarpetas.
+              FutureBuilder<bool>(
+                future: _hasSubfolders(path),
+                builder: (ctx, snap) => snap.data == true
+                    ? IconButton(
+                        icon: const Icon(Icons.arrow_forward_ios, size: 18),
+                        tooltip: 'Ver subcarpetas',
+                        onPressed: () {
+                          _fromCategory = true;
+                          _open(path);
+                        },
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
           ),
           onTap: exists ? () => Navigator.pop(context, path) : null,
         );
@@ -414,16 +466,25 @@ class _MovePickerContentState extends State<_MovePickerContent> {
     }
     setState(() => _searching = true);
     final matches = <Directory>[];
+    // Busca en el almacenamiento interno Y en la tarjeta SD si hay una
+    // detectada, para no perderse carpetas que estén ahí.
+    final roots = <String>{widget.startPath};
     try {
-      final stream = Directory(widget.startPath).list(recursive: true, followLinks: false);
-      await for (final entity in stream) {
-        if (entity is! Directory) continue;
-        if (folderName(entity.path).toLowerCase().contains(trimmed)) {
-          matches.add(entity);
-          if (matches.length >= 200) break; // límite de seguridad
-        }
-      }
+      final extra = await StorageRoots.detect();
+      roots.addAll(extra.map((r) => r.path));
     } catch (_) {}
+    for (final root in roots) {
+      try {
+        final stream = Directory(root).list(recursive: true, followLinks: false);
+        await for (final entity in stream) {
+          if (entity is! Directory) continue;
+          if (folderName(entity.path).toLowerCase().contains(trimmed)) {
+            matches.add(entity);
+            if (matches.length >= 200) break; // límite de seguridad
+          }
+        }
+      } catch (_) {}
+    }
     if (!mounted || _search != query) return;
     matches.sort((a, b) => folderName(a.path).toLowerCase().compareTo(folderName(b.path).toLowerCase()));
     setState(() {

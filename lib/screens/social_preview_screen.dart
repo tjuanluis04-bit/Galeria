@@ -76,7 +76,48 @@ const _maskColors = <Color>[
   Colors.green,
   Colors.blue,
   Colors.yellow,
+  Colors.orange,
+  Colors.purple,
+  Colors.grey,
+  Colors.pink,
 ];
+
+/// Fondo tipo "png transparente": tablero de ajedrez gris claro/oscuro.
+class _CheckerPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    const tile = 14.0;
+    canvas.clipRect(Offset.zero & size); // que ningún cuadro se salga del borde
+    final light = Paint()..color = const Color(0xFFC8C8C8);
+    final dark = Paint()..color = const Color(0xFF9A9A9A);
+    canvas.drawRect(Offset.zero & size, light);
+    for (var y = 0; y * tile < size.height; y++) {
+      for (var x = 0; x * tile < size.width; x++) {
+        if ((x + y) % 2 == 0) {
+          canvas.drawRect(Rect.fromLTWH(x * tile, y * tile, tile, tile), dark);
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// Fondo de la vista previa: color liso, o tablero si [color] es null.
+class _MaskBackground extends StatelessWidget {
+  final Color? color;
+  final Widget child;
+  const _MaskBackground({required this.color, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    if (color == null) {
+      return CustomPaint(painter: _CheckerPainter(), child: child);
+    }
+    return ColoredBox(color: color!, child: child);
+  }
+}
 
 /// Muestra cómo quedaría una foto recortada a los tamaños/proporciones más
 /// comunes de redes sociales, y permite guardar ese recorte como una copia
@@ -93,7 +134,7 @@ class _SocialPreviewScreenState extends State<SocialPreviewScreen> {
   int _selected = 0;
   bool _saving = false;
   String? _savedPath;
-  Color _maskColor = Colors.black;
+  Color? _maskColor = Colors.black; // null = fondo tipo png (tablero)
 
   _SocialFormat get _format => _formats[_selected];
 
@@ -119,8 +160,10 @@ class _SocialPreviewScreenState extends State<SocialPreviewScreen> {
         srcRect = Rect.fromLTWH(0, (img.height - h) / 2, img.width.toDouble(), h);
       }
 
-      final outW = _format.pxW.toDouble();
-      final outH = _format.pxH.toDouble();
+      // Sin reescalar: se guardan los píxeles originales del área recortada,
+      // para no perder calidad (la proporción es la de la red elegida).
+      final outW = srcRect.width.roundToDouble();
+      final outH = srcRect.height.roundToDouble();
 
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, outW, outH));
@@ -147,6 +190,9 @@ class _SocialPreviewScreenState extends State<SocialPreviewScreen> {
         counter++;
       }
       await target.writeAsBytes(outBytes!.buffer.asUint8List());
+      try {
+        await target.setLastModified((await widget.file.stat()).modified);
+      } catch (_) {}
 
       if (!mounted) return;
       setState(() {
@@ -164,14 +210,15 @@ class _SocialPreviewScreenState extends State<SocialPreviewScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final maskIsLight = _maskColor.computeLuminance() > 0.5;
+    final maskIsLight = (_maskColor ?? Colors.grey).computeLuminance() > 0.5;
     return Scaffold(
       appBar: AppBar(title: const Text('Preview para redes sociales')),
       body: Column(
         children: [
           Expanded(
-            child: Container(
+            child: _MaskBackground(
               color: _maskColor,
+              child: Container(
               alignment: Alignment.center,
               padding: const EdgeInsets.all(16),
               child: AspectRatio(
@@ -190,6 +237,7 @@ class _SocialPreviewScreenState extends State<SocialPreviewScreen> {
                         ),
                       ),
               ),
+            ),
             ),
           ),
           Padding(
@@ -232,10 +280,32 @@ class _SocialPreviewScreenState extends State<SocialPreviewScreen> {
             ),
           ),
           const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
             children: [
               Text('Color de fondo: ', style: TextStyle(color: Colors.grey[400], fontSize: 12)),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: GestureDetector(
+                  onTap: () => setState(() => _maskColor = null),
+                  child: Container(
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: _maskColor == null ? Colors.deepPurpleAccent : Colors.white24,
+                        width: _maskColor == null ? 3 : 1,
+                      ),
+                    ),
+                    child: ClipOval(
+                      child: CustomPaint(painter: _CheckerPainter(), size: const Size(26, 26)),
+                    ),
+                  ),
+                ),
+              ),
               for (final c in _maskColors)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -258,6 +328,7 @@ class _SocialPreviewScreenState extends State<SocialPreviewScreen> {
                   ),
                 ),
             ],
+          ),
           ),
           Padding(
             padding: const EdgeInsets.all(12),

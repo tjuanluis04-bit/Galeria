@@ -1,12 +1,13 @@
+import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 enum VideoIndicator { duration, size, off }
 
 enum SortField { dateDefault, name, size, duration }
 
-enum FolderSortField { name, size, fileCount }
+enum FolderSortField { name, size, fileCount, modified }
 
-enum ContentFilter { all, images, videos }
+enum ContentFilter { all, images, videos, favorites }
 
 /// Ajustes de visualización y de reproducción, guardados en el dispositivo
 /// (se recuerdan entre aperturas de la app, así no hay que volver a
@@ -48,6 +49,82 @@ class SettingsService {
   // ---- Presentación de imágenes (slideshow) ----
   double slideshowSeconds = 3;
 
+  // ---- Velocidad al mantener presionados los laterales del video ----
+  double holdSpeed = 2.0;
+
+  // ---- Ajustes de vista: generales o solo para una carpeta ----
+  // Los campos de arriba (sortField, contentFilter, gridColumns...) siempre
+  // tienen los valores ACTIVOS de la carpeta que se está viendo. Los
+  // generales se guardan aparte en _globalView, y las carpetas con ajustes
+  // propios en _folderOverrides.
+  Map<String, dynamic> _globalView = {};
+  Map<String, Map<String, dynamic>> _folderOverrides = {};
+  String? _activePath;
+  bool applyToFolderOnly = false;
+
+  Map<String, dynamic> _viewSnapshot() => {
+        'sort': sortField.index,
+        'sortDesc': sortDescending,
+        'filter': contentFilter.index,
+        'cols': gridColumns,
+        'fSort': folderSortField.index,
+        'fSortDesc': folderSortDescending,
+      };
+
+  T _enumAt<T>(List<T> values, dynamic i, T fallback) {
+    if (i is int && i >= 0 && i < values.length) return values[i];
+    return fallback;
+  }
+
+  void _applyView(Map<String, dynamic> m) {
+    sortField = _enumAt(SortField.values, m['sort'], SortField.dateDefault);
+    sortDescending = (m['sortDesc'] as bool?) ?? true;
+    contentFilter = _enumAt(ContentFilter.values, m['filter'], ContentFilter.all);
+    gridColumns = (m['cols'] as int?) ?? 3;
+    folderSortField = _enumAt(FolderSortField.values, m['fSort'], FolderSortField.name);
+    folderSortDescending = (m['fSortDesc'] as bool?) ?? false;
+  }
+
+  /// Activa los ajustes de vista de esa carpeta (los propios si los tiene,
+  /// si no los generales). Se llama cada vez que se carga una carpeta.
+  void activateFor(String path) {
+    _activePath = path;
+    final o = _folderOverrides[path];
+    if (o != null) {
+      _applyView(o);
+      applyToFolderOnly = true;
+    } else {
+      _applyView(_globalView);
+      applyToFolderOnly = false;
+    }
+  }
+
+  /// Cambia el alcance del menú de vista: solo esta carpeta o todas.
+  Future<void> setApplyToFolderOnly(bool value) async {
+    applyToFolderOnly = value;
+    final path = _activePath;
+    if (path != null) {
+      if (value) {
+        _folderOverrides[path] = _viewSnapshot();
+      } else {
+        _folderOverrides.remove(path);
+        _applyView(_globalView);
+      }
+    }
+    await _save();
+  }
+
+  Future<void> _saveView() async {
+    final path = _activePath;
+    if (applyToFolderOnly && path != null) {
+      _folderOverrides[path] = _viewSnapshot();
+    } else {
+      if (path != null) _folderOverrides.remove(path);
+      _globalView = _viewSnapshot();
+    }
+    await _save();
+  }
+
   Future<void> load() async {
     _prefs ??= await SharedPreferences.getInstance();
     final p = _prefs!;
@@ -76,18 +153,35 @@ class SettingsService {
     mosaicShowTimestamps = p.getBool('mosaicShowTimestamps') ?? false;
 
     slideshowSeconds = p.getDouble('slideshowSeconds') ?? 3;
+    holdSpeed = p.getDouble('holdSpeed') ?? 2.0;
+
+    final raw = p.getString('folderOverrides');
+    if (raw != null) {
+      try {
+        final d = jsonDecode(raw) as Map<String, dynamic>;
+        _folderOverrides = d.map((k, v) => MapEntry(k, Map<String, dynamic>.from(v as Map)));
+      } catch (_) {
+        _folderOverrides = {};
+      }
+    }
+    // Lo que se acaba de leer de disco son los ajustes generales.
+    _globalView = _viewSnapshot();
   }
 
   Future<void> _save() async {
     final p = _prefs;
     if (p == null) return;
     await p.setInt('videoIndicator', videoIndicator.index);
-    await p.setInt('sortField', sortField.index);
-    await p.setBool('sortDescending', sortDescending);
-    await p.setInt('contentFilter', contentFilter.index);
-    await p.setInt('gridColumns', gridColumns);
-    await p.setInt('folderSortField', folderSortField.index);
-    await p.setBool('folderSortDescending', folderSortDescending);
+    // Los ajustes de vista que se guardan acá son siempre los GENERALES
+    // (los de una carpeta con ajustes propios van aparte, en folderOverrides).
+    final g = _globalView.isEmpty ? _viewSnapshot() : _globalView;
+    await p.setInt('sortField', (g['sort'] as int?) ?? 0);
+    await p.setBool('sortDescending', (g['sortDesc'] as bool?) ?? true);
+    await p.setInt('contentFilter', (g['filter'] as int?) ?? 0);
+    await p.setInt('gridColumns', (g['cols'] as int?) ?? 3);
+    await p.setInt('folderSortField', (g['fSort'] as int?) ?? 0);
+    await p.setBool('folderSortDescending', (g['fSortDesc'] as bool?) ?? false);
+    await p.setString('folderOverrides', jsonEncode(_folderOverrides));
 
     await p.setInt('videoFitIndex', videoFitIndex);
     await p.setBool('videoLoop', videoLoop);
@@ -106,6 +200,7 @@ class SettingsService {
     await p.setBool('mosaicShowTimestamps', mosaicShowTimestamps);
 
     await p.setDouble('slideshowSeconds', slideshowSeconds);
+    await p.setDouble('holdSpeed', holdSpeed);
   }
 
   Future<void> setVideoIndicator(VideoIndicator v) async {
@@ -116,33 +211,33 @@ class SettingsService {
   Future<void> setSort(SortField field, {bool? descending}) async {
     sortField = field;
     if (descending != null) sortDescending = descending;
-    await _save();
+    await _saveView();
   }
 
   Future<void> toggleSortDirection() async {
     sortDescending = !sortDescending;
-    await _save();
+    await _saveView();
   }
 
   Future<void> setContentFilter(ContentFilter f) async {
     contentFilter = f;
-    await _save();
+    await _saveView();
   }
 
   Future<void> setGridColumns(int columns) async {
     gridColumns = columns;
-    await _save();
+    await _saveView();
   }
 
   Future<void> setFolderSort(FolderSortField field, {bool? descending}) async {
     folderSortField = field;
     if (descending != null) folderSortDescending = descending;
-    await _save();
+    await _saveView();
   }
 
   Future<void> toggleFolderSortDirection() async {
     folderSortDescending = !folderSortDescending;
-    await _save();
+    await _saveView();
   }
 
   Future<void> setVideoPlayerPrefs({
@@ -185,6 +280,11 @@ class SettingsService {
 
   Future<void> setSlideshowSeconds(double seconds) async {
     slideshowSeconds = seconds;
+    await _save();
+  }
+
+  Future<void> setHoldSpeed(double speed) async {
+    holdSpeed = speed;
     await _save();
   }
 }
