@@ -7,7 +7,7 @@ import '../services/storage_roots.dart';
 import '../utils/file_utils.dart';
 
 /// Abre el panel de "mover a" como una hoja que se desliza encima del
-/// contenido actual (foto/video o grilla), en vez de navegar a otra pantalla
+/// contenido actual (foto/video o cuadrícula), en vez de navegar a otra pantalla
 /// completa. Devuelve la ruta elegida, o null si se canceló.
 Future<String?> showMovePickerSheet(BuildContext context, {required String startPath}) {
   return showModalBottomSheet<String>(
@@ -313,7 +313,7 @@ class _MovePickerContentState extends State<_MovePickerContent> {
                 padding: EdgeInsets.all(16),
                 child: Text('Editar categorías', style: TextStyle(fontWeight: FontWeight.bold)),
               ),
-              const Text('Mantené presionado ⠿ para reordenar', style: TextStyle(fontSize: 12)),
+              const Text('Mantén presionado ⠿ para reordenar', style: TextStyle(fontSize: 12)),
               const SizedBox(height: 8),
               Expanded(
                 child: ReorderableListView.builder(
@@ -392,7 +392,7 @@ class _MovePickerContentState extends State<_MovePickerContent> {
           padding: EdgeInsets.all(24),
           child: Text(
             'Todavía no hay carpetas en esta categoría.\n'
-            'Andá a los "⋮" de una carpeta y elegí "Categorizar" para agregarla acá.',
+            'Abre el menú "⋮" de una carpeta y elige "Categorizar" para agregarla aquí.',
             textAlign: TextAlign.center,
           ),
         ),

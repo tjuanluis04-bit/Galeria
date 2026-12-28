@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../utils/file_utils.dart';
 
 /// Guarda a qué "categorías" (etiquetas no reales, solo de acceso rápido)
 /// pertenece cada carpeta. Se usa únicamente para filtrar la lista de
@@ -108,9 +109,9 @@ class CategoryService {
   }
 
   Future<void> renameFolder(String oldPath, String newPath) async {
-    for (final list in _data.values) {
-      final idx = list.indexOf(oldPath);
-      if (idx != -1) list[idx] = newPath;
+    // Incluye las subcarpetas, sin dejar rutas repetidas.
+    for (final name in _data.keys.toList()) {
+      _data[name] = _data[name]!.map((p) => rebasePath(p, oldPath, newPath)).toSet().toList();
     }
     await _save();
   }

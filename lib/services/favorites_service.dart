@@ -26,6 +26,12 @@ class FavoritesService {
     _loaded = true;
   }
 
+  /// Vuelve a leer del disco (después de importar un respaldo).
+  Future<void> reload() {
+    _loaded = false;
+    return load();
+  }
+
   Future<void> _save() async {
     await _prefs?.setString(_key, jsonEncode(_paths.toList()));
   }
@@ -49,6 +55,17 @@ class FavoritesService {
       _paths.add(newPath);
       await _save();
     }
+  }
+
+  /// Tras mover un archivo o una carpeta, los favoritos siguen a la nueva ruta.
+  Future<void> moved(String from, String to) async {
+    final hits = _paths.where((p) => p == from || p.startsWith('$from/')).toList();
+    if (hits.isEmpty) return;
+    for (final p in hits) {
+      _paths.remove(p);
+      _paths.add('$to${p.substring(from.length)}');
+    }
+    await _save();
   }
 
   Future<void> forget(String path) async {

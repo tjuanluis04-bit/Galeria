@@ -7,7 +7,7 @@ import '../services/thumbnail_cache.dart';
 import '../utils/file_utils.dart';
 import 'frame_export_screen.dart';
 
-/// Genera una imagen tipo "contact sheet": una grilla con fotogramas
+/// Genera una imagen tipo "contact sheet": una cuadrícula con fotogramas
 /// tomados a lo largo de todo el video. Cantidad de imágenes, rango de
 /// tiempo, filas/columnas, margen interno y marcas de tiempo son ajustables.
 class MosaicScreen extends StatefulWidget {

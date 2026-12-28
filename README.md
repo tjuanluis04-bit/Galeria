@@ -1,18 +1,18 @@
 # Galería
 
 App Flutter para Android que permite ver fotos y videos organizados por carpetas
-y subcarpetas del celular, con gestión de archivos y edición avanzada incluida.
+y subcarpetas del teléfono, con gestión de archivos y edición avanzada incluida.
 
 ## Funciones incluidas
 
 - Navegar por las carpetas reales del almacenamiento (`/storage/emulated/0`) y
-  también por la tarjeta SD si el celular tiene una, con subcarpetas dentro de
+  también por la tarjeta SD si el teléfono tiene una, con subcarpetas dentro de
   carpetas, ilimitado.
 - Ver fotos a pantalla completa (con zoom) y reproducir videos, deslizando
-  hacia los lados para pasar al siguiente/anterior sin volver a la grilla.
+  hacia los lados para pasar al siguiente/anterior sin volver a la cuadrícula.
 - Miniaturas reales de video (un fotograma real, no un ícono), con duración o
   tamaño superpuesto (elegible desde el menú de vista), cacheadas en memoria y
-  generadas de a pocas a la vez para que no se trabe el scroll.
+  generadas de a pocas a la vez para que no se congele el desplazamiento.
 - Control de velocidad de reproducción de 0.25x a 10x, silenciar, ajustar
   brillo y volumen con un control deslizante, ajuste de aspecto
   (ajustar/rellenar/estirar), doble toque a los costados para retroceder o
@@ -21,28 +21,28 @@ y subcarpetas del celular, con gestión de archivos y edición avanzada incluida
 - Tamaño de fotos y videos (botón de info en cada miniatura, en el visor y en
   el reproductor).
 - Casilla de selección circular en el visor (fotos y videos) para marcar
-  varios mientras deslizás y moverlos todos juntos, además de la selección
-  múltiple ya existente en la grilla (con "seleccionar todo").
+  varios mientras deslizas y moverlos todos juntos, además de la selección
+  múltiple ya existente en la cuadrícula (con "seleccionar todo").
 - Mover, crear, renombrar y borrar carpetas y subcarpetas, con selección
   múltiple de carpetas y confirmación antes de borrar.
 - Orden de fotos/videos y de carpetas por nombre, tamaño, duración o cantidad
   de archivos, ascendente o descendente.
 - Filtro de contenido (todo / solo imágenes / solo videos) y columnas de
-  grilla ajustables.
+  cuadrícula ajustables.
 - Categorías propias para acceder rápido a ciertas carpetas al mover
   contenido (ej. "Amor", "Verde"), asignables desde el menú ⋮ de cada carpeta.
 - Generador de mosaico ("contact sheet") de cualquier video: cantidad de
   imágenes, rango de tiempo, filas/columnas manuales, margen con o sin color,
   marca de tiempo por imagen, y detección de escenas (heurística que
   prioriza cambios de plano reales en vez de cortar por tiempo fijo).
-- Todos los ajustes de vista y de reproducción se guardan en el celular y se
-  recuerdan la próxima vez que abrís la app.
+- Todos los ajustes de vista y de reproducción se guardan en el teléfono y se
+  recuerdan la próxima vez que abres la app.
 - Navegación por toques laterales en el visor: un toque cerca del borde
   izquierdo/derecho de una foto o video pasa al anterior/siguiente, sin
   necesidad de deslizar. En video convive con el doble-toque de avance/
   retroceso de 10s en la misma zona.
-- Selección por arrastre en la grilla: mantené presionada una foto/video y,
-  sin soltar el dedo, deslizá sobre otras para ir marcándolas en lote (igual
+- Selección por arrastre en la cuadrícula: mantén presionada una foto/video y,
+  sin soltar el dedo, desliza sobre otras para ir marcándolas en lote (igual
   que seleccionar texto arrastrando el cursor). El botón de mover ya
   existente mueve todo lo marcado así.
 - Zoom interactivo (pellizcar con dos dedos) en fotos y videos, con un botón
@@ -98,7 +98,7 @@ compilación que tuvimos con otros paquetes en este proyecto.
 (`android_overrides/MainActivity.kt`)**, así que a diferencia del resto de
 la app, esta función concreta no viene ya probada por el uso repetido a lo
 largo de la conversación. Si al generar un highlight aparece un error,
-compartilo tal cual aparece en pantalla para poder ajustarlo.
+compártelo tal cual aparece en pantalla para poder ajustarlo.
 
 Limitación esperada (no es un error): como no se recodifica el video, cada
 escena empieza en el fotograma clave más cercano al tiempo pedido, no en el
@@ -117,7 +117,7 @@ milisegundo exacto — la diferencia es de una fracción de segundo.
 5. Cuando termine (en verde ✅), entra a esa ejecución y baja hasta
    **Artifacts**: ahí aparece `galeria-apk` para descargar. Es un .zip que
    contiene `app-release.apk`.
-6. Pasa el APK a tu celular e instálalo (Android te pedirá permitir
+6. Pasa el APK a tu teléfono e instálalo (Android te pedirá permitir
    "instalar apps de fuentes desconocidas" la primera vez).
 
 ### Comandos equivalentes en tu propia PC (opcional)
@@ -158,7 +158,11 @@ lib/
   widgets/video_tile_thumbnail.dart  -> miniatura de video con indicador
   widgets/move_picker_sheet.dart     -> selector de carpeta destino (con
                                          categorías) al mover
-  screens/gallery_screen.dart        -> navegador de carpetas + grilla
+  screens/gallery_screen.dart        -> navegador de carpetas + cuadrícula
+  screens/gallery/                   -> partes de gallery_screen
+  screens/viewer/                    -> partes del visor
+  services/backup_service.dart       -> exportar/importar datos
+  services/video_frames.dart         -> fotogramas y duración (nativo)
   screens/media_viewer_screen.dart   -> visor deslizable (fotos y videos)
   screens/mosaic_screen.dart         -> generador de mosaico de fotogramas
 android_overrides/AndroidManifest.xml -> permisos, se copia sobre el generado
@@ -170,6 +174,6 @@ android_overrides/AndroidManifest.xml -> permisos, se copia sobre el generado
 - El proyecto no incluye la carpeta `android/` completa: GitHub Actions la
   genera automáticamente en cada build con `flutter create`, y luego le aplica
   los permisos personalizados y ajustes de versión de Android necesarios.
-- El mosaico se genera enteramente en el celular, componiendo los fotogramas
+- El mosaico se genera enteramente en el teléfono, componiendo los fotogramas
   con Flutter. En videos muy largos o con muchas imágenes en el mosaico, la
   generación puede tardar unos segundos; se muestra una barra de progreso.

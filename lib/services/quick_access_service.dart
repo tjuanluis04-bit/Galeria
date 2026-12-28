@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../utils/file_utils.dart';
 
 /// Categorías de acceso rápido para AGRUPAR carpetas y entrar directo a
 /// verlas/moverlas/borrarlas, mostradas como una tira de pestañas en la
@@ -96,18 +97,14 @@ class QuickAccessService {
   }
 
   /// Si se renombra o borra una carpeta desde la galería, hay que reflejarlo
-  /// también acá para que el acceso rápido no quede apuntando a un lugar
+  /// también aquí para que el acceso rápido no quede apuntando a un lugar
   /// que ya no existe.
   Future<void> renameFolder(String oldPath, String newPath) async {
-    var changed = false;
-    for (final list in _data.values) {
-      final i = list.indexOf(oldPath);
-      if (i != -1) {
-        list[i] = newPath;
-        changed = true;
-      }
+    // Incluye las subcarpetas, sin dejar rutas repetidas.
+    for (final name in _data.keys.toList()) {
+      _data[name] = _data[name]!.map((p) => rebasePath(p, oldPath, newPath)).toSet().toList();
     }
-    if (changed) await _save();
+    await _save();
   }
 
   Future<void> forgetFolder(String path) async {

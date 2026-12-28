@@ -1,8 +1,18 @@
 import 'dart:io';
 
-const List<String> imageExtensions = [
-  '.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic'
+/// Formatos RAW que Android sabe decodificar.
+const List<String> rawExtensions = [
+  '.dng', '.cr2', '.nef', '.nrw', '.arw', '.rw2', '.orf', '.raf', '.pef', '.srw'
 ];
+
+const List<String> imageExtensions = [
+  '.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.heif', '.avif', ...rawExtensions
+];
+
+bool isRawImage(String path) {
+  final p = path.toLowerCase();
+  return rawExtensions.any((e) => p.endsWith(e));
+}
 
 const List<String> videoExtensions = [
   '.mp4', '.mov', '.mkv', '.avi', '.3gp', '.webm', '.m4v'
@@ -40,6 +50,11 @@ String folderName(String path) {
   final parts = trimmed.split(sep).where((p) => p.isNotEmpty).toList();
   return parts.isEmpty ? trimmed : parts.last;
 }
+
+/// Si [path] es [from] o está dentro de ella, devuelve la ruta equivalente
+/// en [to]; si no, la devuelve igual.
+String rebasePath(String path, String from, String to) =>
+    path == from || path.startsWith('$from/') ? '$to${path.substring(from.length)}' : path;
 
 /// Devuelve la ruta de la carpeta padre.
 String parentPath(String path) {

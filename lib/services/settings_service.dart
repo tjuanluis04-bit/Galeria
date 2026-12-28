@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../utils/file_utils.dart';
 
 enum VideoIndicator { duration, size, off }
 
@@ -19,7 +20,7 @@ class SettingsService {
 
   SharedPreferences? _prefs;
 
-  // ---- Grilla / carpetas ----
+  // ---- Cuadrícula / carpetas ----
   VideoIndicator videoIndicator = VideoIndicator.duration;
   SortField sortField = SortField.dateDefault;
   bool sortDescending = true; // true = más reciente/grande/largo arriba
@@ -125,6 +126,23 @@ class SettingsService {
     await _save();
   }
 
+  /// Al renombrar o mover una carpeta, sus ajustes de vista propios (y los de
+  /// sus subcarpetas) siguen a la nueva ruta.
+  Future<void> moveFolder(String from, String to) async {
+    if (from == to) return;
+    final moved = <String, Map<String, dynamic>>{};
+    _folderOverrides.removeWhere((path, view) {
+      final target = rebasePath(path, from, to);
+      if (target != path) moved[target] = view;
+      // También se quitan restos de una carpeta anterior con el nombre nuevo.
+      return target != path || path == to || path.startsWith('$to/');
+    });
+    _folderOverrides.addAll(moved);
+    final active = _activePath;
+    if (active != null) _activePath = rebasePath(active, from, to);
+    await _save();
+  }
+
   Future<void> load() async {
     _prefs ??= await SharedPreferences.getInstance();
     final p = _prefs!;
@@ -172,7 +190,7 @@ class SettingsService {
     final p = _prefs;
     if (p == null) return;
     await p.setInt('videoIndicator', videoIndicator.index);
-    // Los ajustes de vista que se guardan acá son siempre los GENERALES
+    // Los ajustes de vista que se guardan aquí son siempre los GENERALES
     // (los de una carpeta con ajustes propios van aparte, en folderOverrides).
     final g = _globalView.isEmpty ? _viewSnapshot() : _globalView;
     await p.setInt('sortField', (g['sort'] as int?) ?? 0);

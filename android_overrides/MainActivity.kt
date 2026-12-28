@@ -1,6 +1,12 @@
 package com.galeria.app.galeria_app
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.os.Build
 import android.media.MediaCodec
 import android.media.MediaMetadataRetriever
 import android.provider.DocumentsContract
@@ -16,6 +22,74 @@ import java.nio.ByteBuffer
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.galeria.app/highlight"
+    private val mediaPool = java.util.concurrent.Executors.newFixedThreadPool(3)
+
+    // Devuelve un fotograma como bytes, o lo guarda en outPath y devuelve la ruta.
+    private fun encodeFrame(
+        retriever: MediaMetadataRetriever, timeMs: Long, maxWidth: Int,
+        quality: Int, png: Boolean, outPath: String?
+    ): Any? {
+        var bitmap = retriever.getFrameAtTime(timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+            ?: return null
+        if (maxWidth > 0 && bitmap.width != maxWidth) {
+            val height = Math.round(maxWidth.toFloat() / bitmap.width * bitmap.height).coerceAtLeast(1)
+            bitmap = Bitmap.createScaledBitmap(bitmap, maxWidth, height, true)
+        }
+        return encode(bitmap, quality, png, outPath)
+    }
+
+    // Bytes comprimidos, o guarda en outPath y devuelve la ruta.
+    private fun encode(bitmap: Bitmap, quality: Int, png: Boolean, outPath: String?): Any? {
+        val format = if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+        if (outPath == null) {
+            val stream = java.io.ByteArrayOutputStream()
+            bitmap.compress(format, quality, stream)
+            return stream.toByteArray()
+        }
+        val temp = java.io.File("$outPath.tmp")
+        temp.outputStream().use { bitmap.compress(format, quality, it) }
+        return if (temp.renameTo(java.io.File(outPath))) outPath else null
+    }
+
+    // Foto reducida y derecha. Con cover, side es el lado corto; si no, el largo.
+    private fun decodeImage(path: String, side: Int, cover: Boolean): Bitmap? {
+        fun scale(w: Int, h: Int): Float {
+            val wanted = side.toFloat() / (if (cover) minOf(w, h) else maxOf(w, h))
+            return minOf(1f, wanted, side * 4f / maxOf(w, h))
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            val source = ImageDecoder.createSource(java.io.File(path))
+            return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                val s = scale(info.size.width, info.size.height)
+                decoder.setTargetSize(
+                    Math.round(info.size.width * s).coerceAtLeast(1),
+                    Math.round(info.size.height * s).coerceAtLeast(1)
+                )
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        }
+        // Android 7 y 8: BitmapFactory y la orientación EXIF a mano.
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val s = scale(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (sample * 2 * s <= 1f) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bitmap = BitmapFactory.decodeFile(path, options) ?: return null
+        val orientation = try {
+            ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
+        } catch (e: Exception) { 1 }
+        val degrees = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        if (degrees == 0f) return bitmap
+        val matrix = Matrix().apply { postRotate(degrees) }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -28,6 +102,47 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 } else {
                     result.error("NO_FILES_APP", "No hay app Archivos disponible", null)
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.galeria.app/media")
+            .setMethodCallHandler { call, result ->
+                val path = call.argument<String>("path")
+                if (path == null || call.method !in listOf("frame", "duration", "image")) {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                val timeMs = call.argument<Number>("timeMs")?.toLong() ?: 0L
+                val maxWidth = call.argument<Int>("maxWidth") ?: 0
+                val quality = call.argument<Int>("quality") ?: 100
+                val png = call.argument<Boolean>("png") ?: false
+                val outPath = call.argument<String>("outPath")
+                val side = call.argument<Int>("side") ?: 512
+                val cover = call.argument<Boolean>("cover") ?: true
+                mediaPool.execute {
+                    var value: Any? = null
+                    if (call.method == "image") {
+                        try {
+                            value = decodeImage(path, side, cover)?.let { encode(it, quality, png, outPath) }
+                        } catch (e: Throwable) {
+                            value = null
+                        }
+                    } else {
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(path)
+                            value = if (call.method == "duration") {
+                                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                            } else {
+                                encodeFrame(retriever, timeMs, maxWidth, quality, png, outPath)
+                            }
+                        } catch (e: Throwable) {
+                            value = null
+                        } finally {
+                            try { retriever.release() } catch (e: Exception) {}
+                        }
+                    }
+                    Handler(Looper.getMainLooper()).post { result.success(value) }
                 }
             }
 
@@ -227,7 +342,7 @@ class MainActivity : FlutterActivity() {
         } finally {
             // Importante: stop()/release() se protegen cada uno por separado.
             // Si el bloque de arriba ya falló con un error real, un error
-            // SECUNDARIO acá (por ejemplo si el muxer nunca llegó a recibir
+            // SECUNDARIO aquí (por ejemplo si el muxer nunca llegó a recibir
             // ningún fotograma) NO debe tapar el mensaje del error original,
             // que es justo lo que pasaba antes ("Error during stop(), muxer
             // would have stopped already").

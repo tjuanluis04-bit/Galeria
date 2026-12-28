@@ -7,7 +7,7 @@ class StorageRoot {
   const StorageRoot({required this.label, required this.path});
 }
 
-/// Detecta las "raíces" de almacenamiento del celular: la memoria interna
+/// Detecta las "raíces" de almacenamiento del teléfono: la memoria interna
 /// (siempre) y, si existe, la tarjeta SD. Usa una carpeta que Android reserva
 /// para cada app dentro de cada unidad de almacenamiento
 /// (Android/data/<paquete>/files) y le recorta ese sufijo para llegar a la

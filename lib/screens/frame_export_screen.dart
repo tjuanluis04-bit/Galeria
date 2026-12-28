@@ -2,7 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
-import 'package:video_thumbnail/video_thumbnail.dart';
+import '../services/video_frames.dart';
 import '../main.dart' show rootStoragePath;
 import '../services/thumbnail_cache.dart';
 import '../utils/file_utils.dart';
@@ -55,12 +55,7 @@ class _FrameExportScreenState extends State<FrameExportScreen> {
 
       for (var i = 0; i < _count; i++) {
         final timeMs = (totalMs * (i + 0.5) / _count).round();
-        var bytes = await VideoThumbnail.thumbnailData(
-          video: widget.videoPath,
-          imageFormat: ImageFormat.PNG,
-          timeMs: timeMs,
-          quality: 100,
-        );
+        var bytes = await VideoFrames.bytes(widget.videoPath, timeMs: timeMs, png: true);
         if (bytes == null) continue;
         if (mark != null) bytes = await _stamp(bytes, mark);
         var n = i + 1;

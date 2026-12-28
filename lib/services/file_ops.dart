@@ -6,7 +6,7 @@ class FileOpResult {
   const FileOpResult({required this.success, this.error});
 }
 
-/// Capa única para crear, renombrar, mover y borrar carpetas/archivos.
+/// Capa única para crear y renombrar carpetas/archivos (mover y borrar: file_job.dart).
 ///
 /// Funciona en todo el almacenamiento accesible gracias al permiso
 /// "Administrar almacenamiento". Algunas carpetas protegidas del sistema
@@ -38,66 +38,6 @@ class FileOps {
       return const FileOpResult(success: true);
     } catch (e) {
       return FileOpResult(success: false, error: e.toString());
-    }
-  }
-
-  static Future<FileOpResult> deleteDir(String path) async {
-    try {
-      await Directory(path).delete(recursive: true);
-      return const FileOpResult(success: true);
-    } catch (e) {
-      return FileOpResult(success: false, error: e.toString());
-    }
-  }
-
-  static Future<FileOpResult> deleteFile(String path) async {
-    try {
-      await File(path).delete();
-      return const FileOpResult(success: true);
-    } catch (e) {
-      return FileOpResult(success: false, error: e.toString());
-    }
-  }
-
-  static Future<FileOpResult> moveFile(String srcPath, String destPath) async {
-    try {
-      try {
-        await File(srcPath).rename(destPath);
-      } catch (_) {
-        await File(srcPath).copy(destPath);
-        await File(srcPath).delete();
-      }
-      return const FileOpResult(success: true);
-    } catch (e) {
-      return FileOpResult(success: false, error: e.toString());
-    }
-  }
-
-  /// Mueve una carpeta entera (con todo su contenido) a otra ubicación.
-  static Future<FileOpResult> moveDir(String srcPath, String destPath) async {
-    try {
-      try {
-        await Directory(srcPath).rename(destPath);
-      } catch (_) {
-        await _copyDirRecursive(Directory(srcPath), Directory(destPath));
-        await Directory(srcPath).delete(recursive: true);
-      }
-      return const FileOpResult(success: true);
-    } catch (e) {
-      return FileOpResult(success: false, error: e.toString());
-    }
-  }
-
-  static Future<void> _copyDirRecursive(Directory src, Directory dest) async {
-    await dest.create(recursive: true);
-    await for (final entity in src.list(followLinks: false)) {
-      final name = entity.path.split(Platform.pathSeparator).last;
-      final newPath = '${dest.path}/$name';
-      if (entity is Directory) {
-        await _copyDirRecursive(entity, Directory(newPath));
-      } else if (entity is File) {
-        await entity.copy(newPath);
-      }
     }
   }
 }
